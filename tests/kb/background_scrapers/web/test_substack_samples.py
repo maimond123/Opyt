@@ -72,7 +72,8 @@ def test_only_candidates_with_no_x_are_queued(candidate):
 
 
 def test_a_sample_writes_titles_and_the_declared_handle_once(candidate, archive, web_loop):
-    archive.append([_post(1, "On rollups", bylines=[_byline("NineWrites")]), _post(2, "Proofs")])
+    archive.append({"posts": [_post(1, "On rollups", bylines=[_byline("NineWrites")]),
+                              _post(2, "Proofs")]})
     src = ss.SubstackSamples()
     unit = src.next_unit(candidate, NOW)
     assert web_loop.run_unit(candidate, src, unit).result == "ok"

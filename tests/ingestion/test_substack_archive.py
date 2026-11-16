@@ -49,7 +49,7 @@ class _Session:
 
     def get(self, url, **kw):
         self.gets.append({"url": url, **kw})
-        return _Resp(self._pages.pop(0) if self._pages else [])
+        return _Resp(self._pages.pop(0) if self._pages else {"posts": []})
 
     def close(self):
         return None
@@ -70,16 +70,21 @@ def _post(pid, date):
     return {"id": pid, "post_date": date, "title": f"post {pid}"}
 
 
+def _page(*posts):
+    """One archive page as the endpoint answers it: an envelope with no further cursor."""
+    return {"posts": list(posts)}
+
+
 def test_a_page_wholly_older_than_since_yields_no_posts(archive):
-    session = archive([[_post(1, "2025-01-01T00:00:00Z")]])
+    session = archive([_page(_post(1, "2025-01-01T00:00:00Z"))])
     assert substack_publication.fetch_all_posts("https://carol.substack.com", since=SINCE) == []
     assert len(session.gets) == 1          # the boundary page still STOPS the walk
 
 
 def test_the_boundary_page_keeps_only_the_posts_at_or_after_since(archive):
-    archive([[_post(3, "2026-03-01T00:00:00Z"),
-              _post(2, "2026-02-01T00:00:00Z"),
-              _post(1, "2025-12-31T00:00:00Z")]])
+    archive([_page(_post(3, "2026-03-01T00:00:00Z"),
+                   _post(2, "2026-02-01T00:00:00Z"),
+                   _post(1, "2025-12-31T00:00:00Z"))])
     got = substack_publication.fetch_all_posts("https://carol.substack.com", since=SINCE)
     assert [p["id"] for p in got] == [3, 2]
 
@@ -87,7 +92,7 @@ def test_the_boundary_page_keeps_only_the_posts_at_or_after_since(archive):
 def test_a_record_with_no_usable_date_survives_the_filter(archive):
     """Fail-safe, matching the existing stop rule: an unparseable date is not evidence the post is
     old, so dropping it would silently lose real posts."""
-    archive([[_post(2, ""), _post(1, "not-a-date"), _post(0, "2025-01-01T00:00:00Z")]])
+    archive([_page(_post(2, ""), _post(1, "not-a-date"), _post(0, "2025-01-01T00:00:00Z"))])
     got = substack_publication.fetch_all_posts("https://carol.substack.com", since=SINCE)
     assert [p["id"] for p in got] == [2, 1]
 
@@ -107,7 +112,7 @@ def test_a_page_without_a_cursor_ends_the_walk(archive):
     assert [p["id"] for p in got] == [2] and len(session.gets) == 1
 
 
-def test_a_json_object_instead_of_a_list_becomes_a_listing_error(archive):
+def test_a_body_that_is_not_the_envelope_becomes_a_listing_error(archive):
     session = archive([{"error": "rate limited"}] * substack_publication._ARCHIVE_RETRIES)
     with pytest.raises(substack_contracts.SubstackListingError):
         substack_publication.fetch_all_posts("https://carol.substack.com", since=SINCE)
@@ -115,14 +120,14 @@ def test_a_json_object_instead_of_a_list_becomes_a_listing_error(archive):
 
 
 def test_a_list_of_non_posts_becomes_a_listing_error(archive):
-    archive([["not-a-post"]] * substack_publication._ARCHIVE_RETRIES)
+    archive([_page("not-a-post")] * substack_publication._ARCHIVE_RETRIES)
     with pytest.raises(substack_contracts.SubstackListingError):
         substack_publication.fetch_all_posts("https://carol.substack.com")
 
 
 def test_a_shape_error_that_clears_on_retry_is_not_fatal(archive):
     """The shape check joins the EXISTING retry loop rather than short-circuiting it."""
-    archive([{"error": "rate limited"}, [_post(1, "2026-02-01T00:00:00Z")], []])
+    archive([{"error": "rate limited"}, _page(_post(1, "2026-02-01T00:00:00Z"))])
     got = substack_publication.fetch_all_posts("https://carol.substack.com")
     assert [p["id"] for p in got] == [1]
 

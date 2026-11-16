@@ -1,12 +1,19 @@
 """Substack's HTTP reads: as the signed-in subscriber (managed session cookies), or anonymously.
 
-The policy every Substack request shares lives here once: the user agent, the session cookie
-header, which hosts honor that cookie, and the retry for Substack's intermittent Cloudflare 403.
-Callers choose authenticated or anonymous; a read that does not need the session must not spend it.
+The policy every Substack request shares lives here once: how each kind of read identifies
+itself, the session cookie header, which hosts honor that cookie, and the retry for Substack's
+intermittent Cloudflare 403. Callers choose authenticated or anonymous; a read that does not need
+the session must not spend it.
 
-The transport is curl_cffi WITHOUT a browser impersonation: Cloudflare answers the `chrome120`
-fingerprint on a publication's own host with a 403 challenge page, while the plain curl TLS is
-answered normally.
+The two kinds identify themselves differently, and each one consistently:
+
+  anonymous   curl's own TLS and the honest OPYT user agent. A public read has no browser to be.
+  signed in   the session cookie a browser holds, so the read looks like that browser: a current
+              Chrome TLS fingerprint, with the user agent and client hints curl_cffi derives from
+              the same target (`_signed_in`).
+
+A pinned old fingerprint is the failure to avoid: on 2026-11-16 `chrome120` was refused on 9 of 15
+publication reads while current Chrome and plain curl were each answered 15 of 15.
 """
 
 import re
@@ -34,21 +41,30 @@ def session_cookie_applies(base: str) -> bool:
     return bool(m and _SESSION_COOKIE_HOST.match(m.group(1)))
 
 
-def authed_get_json(url: str, params: dict, cookies: dict):
-    """GET as the logged-in subscriber: the session Cookie header. Used for full paid-post bodies
-    and the subscription list."""
+def _signed_in(cookies: dict, headers: dict) -> dict:
+    """The request options that make a signed-in read look like the browser whose cookie it
+    carries: the impersonation target and the headers to send with the caller's own.
+
+    `chrome` is curl_cffi's newest Chrome target, so the fingerprint moves forward with every
+    upgrade instead of aging in place. No User-Agent of OPYT's: curl_cffi then sends the one, and
+    the client hints, that match the target."""
+    return {"impersonate": "chrome",
+            "headers": {**headers, "Cookie": build_cookie_header(cookies)}}
+
+
+def authed_get(url: str, cookies: dict, *, params: dict | None = None,
+               headers: dict | None = None):
+    """One GET as the logged-in subscriber; the response, unread. Every signed-in Substack read
+    goes out through here, so it identifies itself the same way."""
     # Optional transport: import-only callers do not require it.
     from curl_cffi import requests as cffi_requests
-    resp = host_request(cffi_requests.get,
-        url,
-        params=params,
-        headers={
-            "Accept": "application/json",
-            "User-Agent": USER_AGENT,
-            "Cookie": build_cookie_header(cookies),
-        },
-        timeout=30,
-    )
+    return host_request(cffi_requests.get, url, params=params, timeout=30,
+                        **_signed_in(cookies, headers or {}))
+
+
+def authed_get_json(url: str, params: dict, cookies: dict):
+    """GET as the logged-in subscriber. Used for the following list."""
+    resp = authed_get(url, cookies, params=params, headers={"Accept": "application/json"})
     resp.raise_for_status()
     return resp.json()
 
@@ -63,20 +79,11 @@ def authed_get_json_retry(url: str, params: dict, cookies: dict, *, referer: str
     `substack.com/saved`, a post body from that publication's own site. Sending the reader's
     referer to a publication host would be a cross-site referer no real browser produces.
     """
-    # Optional transport: import-only callers do not require it.
-    from curl_cffi import requests as cffi_requests
     last: Exception | None = None
     for attempt in range(retries):
         try:
-            resp = host_request(cffi_requests.get,
-                url, params=params,
-                headers={
-                    "Accept": "application/json",
-                    "User-Agent": USER_AGENT,
-                    "Referer": referer,
-                    "Cookie": build_cookie_header(cookies),
-                }, timeout=30,
-            )
+            resp = authed_get(url, cookies, params=params,
+                              headers={"Accept": "application/json", "Referer": referer})
             if resp.status_code == 200 and resp.text.strip():
                 return resp.json()
             last = RuntimeError(f"HTTP {resp.status_code}")  # Cloudflare 403 / empty body
@@ -89,7 +96,7 @@ def authed_get_json_retry(url: str, params: dict, cookies: dict, *, referer: str
 def public_get_json(url: str, params: dict, *, referer: str | None = None,
                     retries: int = 3, backoff: float = 12.0):
     """GET a public Substack JSON route with no cookie at all, so the read does not spend the
-    session's share of the Cloudflare 403 window.
+    session's share of the Cloudflare 403 window. No impersonation: see the module docstring.
 
     Cloudflare's challenge on a publication's own host comes in bursts: a host answers a couple of
     reads and then refuses every request for about half a minute. So the read waits out that

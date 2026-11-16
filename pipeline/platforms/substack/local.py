@@ -7,10 +7,8 @@ import json
 import re
 import time
 
-from pipeline.host_access import request as host_request
 from pipeline.ingestion.utils import SyncAuthError, log
 from pipeline.platforms.browser.cookies import (
-    build_cookie_header,
     list_opyt_logged_in,
     read_opyt_cookies,
 )
@@ -72,27 +70,19 @@ def session_ready(*, attempts: int, delay: float) -> bool:
     return False
 
 
-def _preloads(html: str):
-    """The reader page's preloads JSON, in either shape the page has used.
+_PRELOADS_TAG = re.compile(r'<script[^>]*\bid="preloads-json"[^>]*>(.*?)</script>', re.S)
 
-    It used to inline them — `window._preloads = JSON.parse("{...}")` — and now reads them from
-    a tag: `JSON.parse(document.querySelector('script#preloads-json[type="application/json"]')
-    .textContent)`. None when neither shape is there.
-    """
-    tag = re.search(r'<script[^>]*id="preloads-json"[^>]*>(.*?)</script>', html, re.S)
-    if tag:
-        try:
-            return json.loads(tag.group(1).strip())
-        except Exception:
-            pass
-    marker = html.find("_preloads")
-    call = html.find("JSON.parse(", marker) if marker >= 0 else -1
-    quote = html.find('"', call) if call >= 0 else -1
-    if quote < 0:
+
+def _preloads(html: str):
+    """The reader page's preloads JSON, from its `<script id="preloads-json">` tag (the page's
+    `window._preloads` is `JSON.parse` of that tag's text). None when the tag is missing or its
+    text is not JSON."""
+    tag = _PRELOADS_TAG.search(html)
+    if not tag:
         return None
     try:
-        return json.loads(json.JSONDecoder().raw_decode(html, quote)[0])
-    except Exception:
+        return json.loads(tag.group(1))
+    except ValueError:
         return None
 
 
@@ -109,14 +99,8 @@ def own_user_id(cookies: dict) -> int | None:
       returns None                   the page's preloads carry no signed-in user: signed out.
       returns an int                 the id.
     """
-    # Optional transport: import-only callers do not require it.
-    from curl_cffi import requests as cffi_requests
     try:
-        resp = host_request(cffi_requests.get,
-            "https://substack.com/inbox",
-            headers={"User-Agent": substack_http.USER_AGENT, "Cookie": build_cookie_header(cookies)},
-            timeout=30,
-        )
+        resp = substack_http.authed_get("https://substack.com/inbox", cookies)
     except Exception as e:
         raise SubstackListingError(f"reader page unreachable: {e}") from e
     if resp.status_code != 200:

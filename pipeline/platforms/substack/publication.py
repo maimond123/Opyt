@@ -63,14 +63,8 @@ _RECOMMENDATIONS_LIMIT = 99
 
 
 def archive_posts(payload) -> list | None:
-    """The archive endpoint's posts, in either shape it has answered with.
-
-    It used to answer with a bare list and now answers with an envelope — `{"posts": [...],
-    "nextCursor": ...}` — so the posts are read from whichever shape arrived. None when the body
-    is neither shape.
-    """
-    if isinstance(payload, list):
-        return payload
+    """The posts in an archive page's envelope, `{"posts": [...], "nextCursor": ...}`. None when
+    the body is not that envelope."""
     if isinstance(payload, dict) and isinstance(payload.get("posts"), list):
         return payload["posts"]
     return None
