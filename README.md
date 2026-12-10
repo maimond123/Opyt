@@ -180,8 +180,6 @@ claude › You're set up. Your X bookmarks are importing, and 214 people
          Want Substack too?
 ```
 
-There is no key to get: Opyt runs free. It opens its own browser window at x.com or substack.com for you to sign in once, which is how it reads them, and nothing is ever pasted into chat. Connecting X imports your bookmarks and turns your follows, Lists and likes into people to choose from; Substack does the same with your subscriptions and saved posts. No X or Substack? Say `research` and name a researcher or a subject, or `blog` and name a site.
-
 ### 3. Say `oracle`
 
 ```
@@ -212,8 +210,6 @@ you › Furman, Roberts and Klein. Two years.
 claude › Added Jason Furman, David Roberts and Matthew C. Klein. Their
          posts are being pulled in the background.
 ```
-
-Nobody is picked until you name them. Confirming returns at once, and the worker pulls each person's X posts as far back as you chose, plus what they publish elsewhere: their Substack, their GitHub repos and READMEs, their papers. A personal site Opyt finds for them is pulled once you say yes. Ask "how is it going?" and `oracle(action="progress")` says who is in. To add someone who is on none of your lists, give their @handle or any URL: `oracle(action="confirm", add_handles=["https://example.substack.com"])`.
 
 ---
 
@@ -269,8 +265,6 @@ claude › Furman argues the 2025 tariffs raised the price level once,
          pass-through of about 60% within six months […].
 ```
 
-`search` matches words, not meaning, so your assistant turns a question into a few short searches in the words a source would use. It is a router, not an answer: each hit is a card with a link, plus `matched`, how many of the query's words it holds. `open` returns the full stored text before your assistant asserts what a source says. A paper is stored as its abstract, and opening it reads its full text from its open PDF into that answer, without saving it. Ranking is pure relevance, BM25 over each item's words, with no trust or popularity re-rank on top.
-
 ### Follow a topic
 
 ```
@@ -287,8 +281,6 @@ you › What did Karpathy say about it on X this week?
 ⚙ look(x_search="from:karpathy Boltz-2", days=7)
 ```
 
-`look` takes one to three names and keeps only results that name one, or a line of X's own search syntax (`from:`, `-word`, `min_faves:100`). It searches X unless you name Substack, arXiv, OpenAlex or GitHub, and saves nothing until you say so. Opyt follows no topic itself. Your client owns the schedule, such as a scheduled Claude session that runs `look` and saves what is worth keeping with `hopper`. A client that cannot schedule (Cursor, Windsurf, a Claude Desktop chat) cannot follow a topic; every other tool works there as usual.
-
 ### Catch up on what arrived
 
 ```
@@ -302,8 +294,6 @@ codex › Two things worth your time on grid costs: a paper on who pays for
         interconnection queue times that Jesse Jenkins linked. On drug
         discovery, the rentosertib Phase 2a write-up is out.
 ```
-
-With no query and a date bound, `search` returns the newest items in that range, newest first by publication date, under the usual filters (`who`, `source_type`, `entry_mode`). Opyt does not remember when you last looked: your assistant picks the window.
 
 ### Count what you actually read
 
@@ -322,8 +312,6 @@ cursor › 1,412 items since March. Most are X posts (968), then Substack
    Jesse Jenkins        44
 ```
 
-This is a count over every item the filters match, in one pass, not an impression from what you remember saving. It breaks the total down by source, by kind and by author, and `who`, `source_type` and the other filters narrow it the same way they narrow a search.
-
 ### Keep something
 
 ```
@@ -338,8 +326,6 @@ claude › Saved "Marginal Cost Allocation for Large Flexible Loads",
          searchable beside everything else.
 ```
 
-One sentence. No folders, no tags, no deciding where it belongs. The first call is a free preview that writes nothing and says whether the library already holds it; the second saves. A paper, a GitHub repo, a Substack post, an article or a single X post all work; a video or podcast link does not.
-
 ### Read it on one page
 
 ```
@@ -352,8 +338,6 @@ claude › Here it is: https://api.useopyt.com/p/…
          Your answer is on top, with each source in full below it.
 ```
 
-A reader view is one private page with your assistant's answer and each source whole: posts and threads with their photos, full articles, a repo's README, a paper as its PDF. Anyone with the link can read it and comment, it stays up until you take it down, and `reader_views` lists every one you have made.
-
 ### Ask who writes about something
 
 ```
@@ -365,8 +349,6 @@ claude › Jesse Jenkins and Tyler Norris write about it most, from a
          sample of their own posts. Shayle Kann has one post on it,
          which you saved. None of them is an Oracle yet. Add them?
 ```
-
-`screen` ranks people by how strongly you vouched for them; `candidates` ranks the same people by what they write, and says whether that comes from a sample of their posts, a post you saved, or an Oracle quoting them. `oracle(action="map")` groups everyone you read by subject.
 
 ### Stop following someone
 
@@ -383,8 +365,6 @@ you › yes
 
 ⚙ forget(oracle="Nick Timiraos", delete_atoms=True, confirm=True)
 ```
-
-Every removal shows what it would do first. Without `delete_atoms`, what is already in the library stays; `forget(atom_ids=[…])` removes single items, and `forget(source="https://…")` drops one of an Oracle's other places while keeping the rest.
 
 ---
 
@@ -409,15 +389,20 @@ X and Substack are read through a browser window Opyt opens on this machine, whi
 
 ## How it works
 
-Content enters the store as **atoms**, Opyt's unit of stored content, one per post, repo or paper. Two independent paths put them there.
-
-**Track a person.** `oracle` does it: `screen` browses candidates from your own signals, and `confirm` with `add_handles` adds anyone by X handle or URL (Substack, blog, site, ORCID, OpenAlex author page, research venue), with no preview step. A research venue comes back asking which subjects to pull. Opyt finds which of X, Substack, GitHub and a personal site that person actually publishes to and pulls from each: X as far back as you chose (six months by default, up to two years), the rest in full. A personal site waits for your yes. Candidate ranking is lexicographic: person-level acts such as a follow, a subscription or a List outrank content-level ones such as a bookmark or a like. A background rail keeps every tracked person's sources current without you asking again.
-
-**Follow a topic.** Your assistant runs `look` on a schedule your client owns and saves what is worth keeping with `hopper`. Nothing is searched or admitted in the background.
-
-Everything lands in one SQLite database at `~/.opyt/opyt.db`: atoms, their text, a full-text index over each item whole, the people behind them, your Oracles and the signals that made each person a candidate. The MCP server is the only interface, and it creates its own store on first use.
-
-A resident process, `opyt-worker`, does the unattended work: refreshing tracked people's sources, pulling new X bookmarks, keeping a shared copy current, and running what claude.ai or ChatGPT asked to change. `onboard` installs it on macOS, and macOS starts it at login. It runs that work in one process with a loop per rate limit, each waiting on its own limit, so a source that stalls or is throttled never holds up the others or the server itself. The worker restarts itself every six hours, so a published fix reaches the background work too, not just the tools. Nothing is collected without it: pulls and imports run only in the worker, never inside the MCP server.
+```mermaid
+flowchart LR
+    subgraph sources["Where you already read"]
+        direction TB
+        A["X and Substack<br/>bookmarks · follows · Lists · subscriptions<br/>read in Opyt's own browser window"]
+        B["People you track<br/>X · Substack · blogs · GitHub · papers"]
+    end
+    sources --> W["opyt-worker<br/>pulls in the background on your Mac"]
+    W --> DB[("~/.opyt/opyt.db<br/>your library, one SQLite file")]
+    C["Your AI client<br/>Claude Code · Cursor · Codex · …"] <-->|"search · open · oracle · hopper · …"| M["Opyt MCP server"]
+    M <--> DB
+    DB -->|"share"| S["useopyt.com<br/>published copy"]
+    S <--> R["claude.ai · ChatGPT<br/>people you share with"]
+```
 
 ---
 
@@ -482,22 +467,6 @@ you › someone sent me this: https://useopyt.com/invite#Kq7f...
 claude › Registered. Ask me anything and I can search David's reading too,
          with kb="David".
 ```
-
-Publishing is self-service: no invitation and no account. The served copy updates itself every hour while your Mac is awake, whenever your library changed (every five minutes for the hour after you share or connect Google), and `share(refresh=True)` updates it at once. `unshare(reader="Leo")` cuts off one person and leaves the copy serving; `unshare()` cuts off everyone and deletes it.
-
-The same tool covers the two other ways in. `share(to="agent")` gives a link to an agent you run that calls web addresses rather than MCP tools; it acts as you until you cut it off by name. `share(to="connector")`, or saying "connect Opyt to Google", ties the library to your Google account so your own claude.ai and ChatGPT can use it, and `unshare(reader="google")` disconnects them.
-
-Under it, a push sends only the rows that changed since the copy that is being served, and the server applies it only if its copy is the one the change was cut against; otherwise the same push sends the whole copy instead. Both acts run from your assistant — `share` publishes and mints the invite, `accept` redeems one — and neither has a terminal command any more.
-
----
-
-## Design principles
-
-Three constraints hold across the whole codebase.
-
-- **Distributable.** Nothing may assume a specific machine. Paths are derived at runtime from `sys.executable` and `Path(__file__)`, never hardcoded.
-- **Client-agnostic.** The core and every knowledge tool run on any MCP client, not just Claude Code. Claude-Code-specific behavior is opt-in and never load-bearing.
-- **Fail-safe.** A missing optional input degrades to an empty result, not a crash. A failed external call skips cleanly. It never writes partial state and never marks unfinished work done.
 
 ---
 
