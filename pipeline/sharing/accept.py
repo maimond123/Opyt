@@ -20,8 +20,8 @@ def run(pasted: str, name: str | None) -> dict:
     if peers.reserved(name):
         # Decided before the redeem, which spends the one-time code.
         return {"status": "reserved_name",
-                "message": f"'{peers.LOCAL_KB}' is how this install names its own knowledge "
-                           f"base, so a shared one cannot be called that. Pass another `name`, "
+                "message": f"'{peers.LOCAL_KB}' is how this install names its own "
+                           f"library, so a shared one cannot be called that. Pass another `name`, "
                            f"or leave it out to use the owner's."}
     found = invite.parse(pasted, account.service_url())
     if found is None:
