@@ -8,7 +8,6 @@ from pipeline.kb.ingest_common import FETCH_OK, store_atom
 from pipeline.worker.quota_loop.source import Context
 from pipeline.oracles.sources.archive.adapter import Page
 from pipeline.oracles.sources.archive.blog import Blog
-from pipeline.oracles.sources.archive.github import Github
 from pipeline.oracles.sources.archive.openalex import OpenAlex
 from pipeline.oracles.sources.archive import state
 from pipeline.oracles.sources.archive.substack import Substack
@@ -74,27 +73,6 @@ def test_substack_error_object_cannot_mean_empty_archive():
     ctx = Context("web", {"substack_sessions": {SPEC["url"]: SimpleNamespace(get=lambda *a, **kw: Response({"error": "blocked"}))}})
     with pytest.raises(Exception, match="list of posts"):
         Substack().page(SPEC, {"cursor": "c1"}, ctx)
-
-
-def test_github_lists_one_page_and_filters_forks_and_untouched_repos(monkeypatch):
-    records = [{"full_name": "a/new", "pushed_at": "2026-09-01T00:00:00Z"},
-               {"full_name": "a/old", "pushed_at": "2020-01-01T00:00:00Z"},
-               {"full_name": "a/fork", "fork": True}]
-    calls = []
-    monkeypatch.setattr("pipeline.oracles.sources.archive.github.get",
-                        lambda path, **kw: calls.append((path, kw)) or Response(records))
-    spec = {**SPEC, "url": "https://github.com/a", "since": "2026-01-01T00:00:00Z"}
-    adapter = Github()
-    page = adapter.page(spec, adapter.initial(spec), Context("web"))
-    assert [key for key, _ in page.documents] == ["a/new"]
-    assert page.cursors == [{"page": 2, "route": "users"}] and len(calls) == 1
-
-
-def test_github_failed_readme_is_not_published_as_absent(conn, monkeypatch):
-    monkeypatch.setattr("pipeline.oracles.sources.archive.github.request",
-                        lambda *a, **kw: Response("unavailable", status=503))
-    with pytest.raises(RuntimeError, match="503"):
-        Github().document(conn, SPEC, {"full_name": "a/repo"}, Context("web"), None)
 
 
 def test_openalex_resumes_exact_cursor_and_preserves_topic_filter():
@@ -213,10 +191,3 @@ def test_cursor_cycle_rolls_back_documents_and_completion(conn):
     assert [r["id"] for r in state.pending(conn, walk)] == [two["id"]]
     assert conn.execute("SELECT count(*) FROM archive_units WHERE kind='document'").fetchone()[0] == 0
 
-
-def test_a_link_to_one_repo_keeps_forks_and_ignores_the_account_window(monkeypatch):
-    repo = {"full_name": "a/old-fork", "fork": True, "pushed_at": "2010-01-01T00:00:00Z"}
-    monkeypatch.setattr("pipeline.oracles.sources.archive.github.get", lambda *a, **kw: Response(repo))
-    spec = {**SPEC, "url": "https://github.com/a/old-fork", "since": "2026-01-01T00:00:00Z"}
-    page = Github().page(spec, Github().initial(spec), Context("web"))
-    assert page.documents == [("a/old-fork", repo)] and page.cursors == []

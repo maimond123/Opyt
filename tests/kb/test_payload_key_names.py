@@ -16,14 +16,14 @@ from pathlib import Path
 
 _PIPELINE = Path(__file__).resolve().parents[2] / "pipeline"
 _KB = _PIPELINE / "kb"
-# The three `frontier/*_candidates` adapters are here because they write
-# `frontier_candidates.payload`, a different table from `atoms.payload` but the same free-form blob
-# with the same failure mode — and the GitHubAdapter shipped `language` and `topics` for months
+# The three `look/*_candidates` adapters are here because their finds carry a `payload` (once
+# written to `frontier_candidates.payload`, now shown by `look`), the same free-form blob as
+# `atoms.payload` with the same failure mode — and the GitHubAdapter shipped `language` and `topics` for months
 # precisely because this list did not name it. A second writer for the same source is exactly when the names must agree.
 _ADAPTERS = {**{name: _KB / f"{name}.py"
                 for name in ("ingest_x", "ingest_x_footprint", "ingest_substack",
                              "ingest_blog", "ingest_github", "ingest_papers")},
-             **{f"frontier/{name}": _PIPELINE / "frontier" / f"{name}.py"
+             **{f"look/{name}": _PIPELINE / "look" / f"{name}.py"
                 for name in ("arxiv_candidates", "github_candidates", "openalex_candidates")},
              "curation/substack_saved": _PIPELINE / "curation" / "substack_saved.py"}
 
@@ -35,13 +35,13 @@ def _literal_keys(d: ast.Dict) -> set[str]:
 def _payload_keys(path: Path) -> set[str]:
     """Every literal key in every payload dict an adapter writes, in either spelling.
 
-    Two forms, because the atom writers and the frontier adapters build their payload
-    differently and a check that saw only one form would pass the other vacuously: the frontier
+    Two forms, because the atom writers and the look adapters build their payload
+    differently and a check that saw only one form would pass the other vacuously: the look
     adapters write `Candidate(..., payload={...})`, a keyword argument, so a dict-entry walk
     returns an empty set for them and any ban would be silently satisfied. A guard that cannot see its target is worse than an absent one.
 
       `"payload": {...}`   a dict entry   — the `ingest_*` atom writers
-      `payload={...}`      a keyword arg  — the frontier adapters' Candidate construction
+      `payload={...}`      a keyword arg  — the look adapters' Candidate construction
     """
     keys = set()
     tree = ast.parse(path.read_text())
@@ -174,7 +174,7 @@ def test_the_promotion_itself_is_still_there():
 def test_the_guard_can_actually_see_every_adapter_it_names():
     """The anti-vacuum check, and the reason this file has a second AST form.
 
-    A ban is only a ban if the extractor reaches the code. The frontier adapters build their payload
+    A ban is only a ban if the extractor reaches the code. The look adapters build their payload
     as a keyword argument, so a dict-entry walk alone returns an empty set for them — every
     prohibition above would "pass" while the module wrote banned keys. An empty key set for a
     named adapter fails here instead of quietly satisfying everything else.

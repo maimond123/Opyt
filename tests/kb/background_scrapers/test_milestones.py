@@ -1,7 +1,14 @@
 """`oracles.milestones`: where each pick stands, read from the store (ruling 19)."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
+
+from pipeline.circuit_breaker import CircuitBreaker
+from pipeline.platforms.errors import Refused
+from pipeline.platforms.papers import openalex
+from pipeline.timeparse import utc_iso
 
 from pipeline.worker import liveness
 from pipeline.kb import schema
@@ -269,3 +276,53 @@ def test_outstanding_counts_saved_posts_still_owed_their_conversation(conn, monk
 def test_outstanding_folds_in_curations_imports(conn, monkeypatch):
     monkeypatch.setattr(milestones.imports, "imports_outstanding", lambda: ["bookmarks_import"])
     assert milestones.outstanding(conn) == ["bookmarks_import"]
+
+
+# ── a refusal: stuck with the user's step, never "waiting until" ──────────────────
+
+def test_x_paused_on_a_locked_account_is_stuck_with_the_unlock_step_and_no_waiting(conn):
+    """891070d4: a lock the user must clear was reported as a wait that kept moving."""
+    cid = pair(conn)
+    loop_state.set_state(tl.QUOTA, "paused", cause="refused:x:locked",
+                         retry_at=NOW.timestamp() + 3600, now=NOW.timestamp())
+    pick = _pick(conn, cid)
+    assert pick["stuck"] == {"cause": "x:locked", "step": "unlock the account at x.com"}
+    assert milestones.waiting_on(conn, [pick], now=NOW) is None
+
+
+def _openalex_breaker_open_on(refusal):
+    breaker = CircuitBreaker(openalex.BREAKER_HOST, threshold=3, cooldown=900.0)
+    for _ in range(3):
+        breaker.record_failure(refusal.note())
+    return breaker
+
+
+def test_owed_papers_behind_a_spent_openalex_allowance_are_stuck_until_it_resets(conn):
+    cid = pair(conn)
+    _asked(conn, cid)
+    _web_pair(conn, cid, "openalex", "A1")
+    resets = NOW.timestamp() + 5000
+    _openalex_breaker_open_on(Refused("openalex", "daily_limit", resets, "Insufficient budget"))
+    pick = _pick(conn, cid)
+    assert pick["archives"] is False
+    assert pick["stuck"]["cause"] == "openalex:daily_limit"
+    assert pick["stuck"]["step"] == "add a free OpenAlex key: onboard(start='openalex')"
+    assert pick["stuck"]["until"] == utc_iso(datetime.fromtimestamp(resets, timezone.utc))
+
+
+def test_a_spent_allowance_that_has_reset_or_a_breaker_open_on_anything_else_is_not_stuck(conn):
+    cid = pair(conn)
+    _asked(conn, cid)
+    _web_pair(conn, cid, "openalex", "A1")
+    _openalex_breaker_open_on(Refused("openalex", "daily_limit", NOW.timestamp() - 1))
+    assert "stuck" not in _pick(conn, cid)
+    breaker = CircuitBreaker(openalex.BREAKER_HOST, threshold=3, cooldown=900.0)
+    for _ in range(3):
+        breaker.record_failure("TimeoutError: timed out")
+    assert "stuck" not in _pick(conn, cid)
+
+
+def test_the_rider_says_the_lock_and_the_step():
+    assert ("Dylan's posts can't come in: the user's X account is locked. Unlock it at x.com, "
+            "then ask again." in told._since_you_looked([{"milestone": "stuck", "name": "Dylan",
+                                        "cause": "x:locked"}]))

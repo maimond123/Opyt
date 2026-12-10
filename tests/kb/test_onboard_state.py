@@ -13,13 +13,19 @@ from pipeline.onboarding import phase
 from pipeline.platforms import connections
 
 
+def _none_read(live):
+    """Every connected platform still on its first read, none of its collectors finished."""
+    return collectors.Curation(sorted(live), {}, unread=[
+        key for key, (platform, _walk) in collectors.CLOCKS.items() if platform in live])
+
+
 @pytest.fixture()
 def _ready(monkeypatch, kb_home):
     monkeypatch.setattr(connections, "_connected_x", lambda: True)
     # Stubbed even when a test only cares about X: unstubbed, this probe scans the machine's
     # real OPYT profiles, so the suite's result would depend on whose laptop it runs on.
     monkeypatch.setattr(connections, "_connected_substack", lambda: False)
-    monkeypatch.setattr(collectors, "curation_pending", lambda live: [])
+    monkeypatch.setattr(collectors, "curation", lambda live: collectors.Curation([], {}))
     return kb_home
 
 
@@ -81,7 +87,7 @@ def test_skip_exits_sources_and_is_never_re_asked(_ready, monkeypatch):
 # ── the curation phase only gates when a collector can actually run ─────────
 
 def test_no_curation_run_is_curation_when_a_collector_platform_is_connected(_ready, monkeypatch):
-    monkeypatch.setattr(collectors, "curation_pending", lambda live: sorted(live))
+    monkeypatch.setattr(collectors, "curation", _none_read)
     assert phase.derive()["phase"] == "curation"
 
 
@@ -90,7 +96,7 @@ def test_curation_does_not_gate_done_for_a_user_with_no_collector(_ready, monkey
     whose root is named blogs or research topics would otherwise sit at `curation` forever."""
     _no_sessions(monkeypatch)
     _store(monkeypatch, oracles=True)
-    monkeypatch.setattr(collectors, "curation_pending", lambda live: sorted(live))
+    monkeypatch.setattr(collectors, "curation", _none_read)
     state = phase.derive()
     assert state["curation"]["applicable"] is False
     assert state["phase"] == "done"
@@ -100,7 +106,7 @@ def test_curation_does_not_gate_done_for_a_user_with_no_collector(_ready, monkey
 
 def test_a_connected_home_goes_straight_from_sources_to_curation(_ready, monkeypatch):
     """Nothing is asked between connecting and the walk, so there is no phase for it."""
-    monkeypatch.setattr(collectors, "curation_pending", lambda live: sorted(live))
+    monkeypatch.setattr(collectors, "curation", _none_read)
     state = phase.derive()
     assert state["phase"] == "curation"
     assert "consent" not in state
@@ -115,7 +121,7 @@ def test_derive_never_raises_when_everything_is_broken(monkeypatch, kb_home):
     monkeypatch.setattr(connections, "_connected_x", boom)
     monkeypatch.setattr(connections, "_connected_substack", boom)
     monkeypatch.setattr(phase, "_store_sources", boom)
-    monkeypatch.setattr(collectors, "curation_pending", boom)
+    monkeypatch.setattr(collectors, "curation", boom)
     assert phase.derive()["phase"] == "sources"
 
 

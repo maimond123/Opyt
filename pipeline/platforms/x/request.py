@@ -5,6 +5,7 @@ from typing import Literal, TypeAlias
 import pipeline.platforms.x.query_ids as query_ids
 import pipeline.platforms.x.rate as x_rate
 from pipeline.ingestion.utils import log
+from pipeline.platforms.errors import Refused
 from pipeline.platforms.x.contracts import HOME_URL, XRequest, XTransport
 
 ResponseAction: TypeAlias = Literal[
@@ -26,6 +27,21 @@ def response_action(status: int, *, has_errors: bool = False,
     if has_errors:
         return "tolerated_errors" if tolerate_errors else "graphql_errors"
     return "return"
+
+
+# X's error codes that refuse the account itself, whatever was asked: each read would fail the
+# same way until the user acts. Only codes seen in a real answer are listed.
+_ACCOUNT_REFUSALS = {326: "locked"}   # 2026-12-05: "this account is temporarily locked"
+
+
+def account_refusal(errors) -> tuple[str, str] | None:
+    """`(reason, X's message)` when a GraphQL `errors` list refuses the account itself, else
+    None. Read whatever `data` holds: a locked account answers 200 with `data: {}`."""
+    for error in errors if isinstance(errors, list) else ():
+        reason = _ACCOUNT_REFUSALS.get(error.get("code")) if isinstance(error, dict) else None
+        if reason:
+            return reason, str(error.get("message") or "")
+    return None
 
 
 class XClient:
@@ -67,6 +83,7 @@ class XClient:
         400/404 -> clear the queryId cache (queryId/features drifted) and raise so the next run
         re-discovers. `tolerate_errors`: X often returns a partial `errors` array alongside valid
         `data`; when True, keep `data` and just log the error count instead of hard-failing.
+        An error that refuses the account itself (`account_refusal`) raises `Refused` either way.
 
         Budgeted per operation off x.com's own headers — see `x_rate.refuse_if_spent`."""
         op = request.op
@@ -80,6 +97,9 @@ class XClient:
             if response.error is not None:
                 raise response.error                      # a 2xx whose body did not decode
             data = response.data or {}
+            if refusal := account_refusal(data.get("errors")):
+                reason, message = refusal
+                raise Refused("x", reason, None, message)       # no time clears it
             action = response_action(response.status, has_errors=bool(data.get("errors")),
                                      tolerate_errors=tolerate_errors)
             if action == "return":

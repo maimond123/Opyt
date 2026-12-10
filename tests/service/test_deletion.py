@@ -15,7 +15,7 @@ import time
 
 from pipeline.retrieval import peers, reads
 from service import account_peers, accounts, db, deletion, grants, line, tokens, uploads
-from service.pages import make, store as pages
+from pages import make, store as pages
 from tests.service.conftest import OWNER, agent_key
 
 SUB = "google-123"
@@ -59,8 +59,8 @@ def full(svc):
     link_google(SUB, OWNER)
     shared = svc.client.post("/v1/grant", json={"label": "a friend"}, headers=svc.owner_hdr)
     assert account_peers.accept("google-friend", shared.json()["code"])["status"] == "accepted"
-    svc.page = make.create(OWNER, [reads.kb_open("x:1", kb=OWNER)], "A page", None, None,
-                           time.time())
+    svc.page = make.create(db.connect(), OWNER, [reads.kb_open("x:1", kb=OWNER)], "A page", None, None,
+                           time.time(), fetch_pdfs=True)
     asyncio.run(line.call(OWNER, "hopper", {"reference": "https://example.com/a"}))
     assert svc.client.get("/v1/line/next", params={"wait": 0},
                           headers=svc.owner_hdr).json()["call"]
@@ -135,8 +135,8 @@ def test_an_agent_key_and_an_agent_invite_nobody_redeemed_leave_no_row_behind(fu
 
     assert out["readers_revoked"] == 3              # the two readers' keys and the agent's
     assert not any(rows_for(OWNER).values()), rows_for(OWNER)
-    assert full.client.get(f"/v1/kb/{OWNER}/feed",
-                           headers={"Authorization": f"Bearer {agent}"}).status_code == 401
+    assert full.client.post(f"/v1/kb/{OWNER}/search", json={"count": True},
+                            headers={"Authorization": f"Bearer {agent}"}).status_code == 401
     assert full.client.post("/v1/redeem", json={"code": pending}).status_code == 404
     assert rows_for("other") == others and tokens.resolve_token(theirs) is not None
 

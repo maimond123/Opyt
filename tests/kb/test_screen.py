@@ -206,11 +206,8 @@ def test_a_person_on_two_sources_is_listed_once_under_the_stronger_with_also_on(
 
 def test_organisations_stay_in_their_source_group_and_the_host_is_told_to_move_them(
         conn, monkeypatch):
-    """No model call decides what an account is. An organisation is
-    listed with the people, in rank order, and the note tells the host to move plain ones into one
-    last group."""
-    from pipeline import llm_client
-    monkeypatch.setattr(llm_client, "call", lambda *a, **k: pytest.fail("the screen called a model"))
+    """No model decides what an account is (Opyt calls none). An organisation is listed with the
+    people, in rank order, and the note tells the host to move plain ones into one last group."""
     _person(conn, "x:user:p", name="PERSON-1", profile={"bio": "builder"})
     schema.ensure_signal(conn, "x:user:p", "follow", "x")
     _person(conn, "x:user:o", name="ORG-1", profile={"bio": "the company"})
@@ -490,3 +487,69 @@ def test_people_the_oracles_name_are_a_last_group_once_oracles_exist(conn):
     assert not conn.execute("SELECT 1 FROM curation_signals WHERE entity_id = 'x:user:7'").fetchone()
     assert [g["source"] for g in screen.build_screen(conn, source="named")["groups"]] == ["named"]
     assert [g["source"] for g in screen.build_screen(conn, source="x")["groups"]] == ["x"]
+
+
+# ── topics: the user's saves grouped by their words ────────────────────────────
+
+_SUBJECTS = {
+    "crypto": "rollup validator stablecoin ledger onchain wallet token bridge staking custody",
+    "biology": "protein enzyme genome cell clinical assay antibody tissue receptor mutation",
+    "robots": "actuator gripper lidar locomotion servo humanoid manipulator torque odometry drone",
+}
+
+
+def _items(conn, subject, n, *, who, entry_mode="user-saved", start=0):
+    """`n` items in one subject's words, through the one writer. `who(i)` is each one's author."""
+    from pipeline.kb.ingest_common import store_atom
+    words = _SUBJECTS[subject].split()
+    for i in range(start, start + n):
+        store_atom(conn, {"atom_id": f"x:{subject}{i}", "source_type": "x", "who_id": who(i),
+                          "entry_mode": entry_mode, "description": "d",
+                          "raw_hash": f"{subject}{i}", "when_ts": "2026-10-01"},
+                   " ".join(words[(i + j) % len(words)] for j in range(5)))
+
+
+def test_the_screen_opens_with_the_users_topics_from_their_own_saves_only(conn):
+    """Only `user-saved` items are grouped: 40 posts an Oracle linked to (Theo's, here) shape no
+    topic and place nobody, though Theo is a candidate."""
+    _person(conn, "x:user:1", name="Carol")
+    schema.ensure_signal(conn, "x:user:1", "follow", "x")
+    _person(conn, "x:user:2", name="Theo")
+    schema.ensure_signal(conn, "x:user:2", "follow", "x")
+    _items(conn, "crypto", 30, who=lambda i: "x:user:1" if i < 4 else f"x:user:c{i}")
+    _items(conn, "biology", 30, who=lambda i: f"x:user:b{i}")
+    _items(conn, "robots", 40, who=lambda i: "x:user:2", entry_mode="author_referenced")
+
+    scr = screen.build_screen(conn)
+
+    assert list(scr)[0] == "topics"
+    assert sorted(t["items"] for t in scr["topics"]) == [30, 30]
+    assert not {w for t in scr["topics"] for w in t["words"]} & set(_SUBJECTS["robots"].split())
+    placed = {p["name"]: t["words"] for t in scr["topics"] for p in t["people"]}
+    assert set(placed) == {"Carol"}
+    assert set(placed["Carol"]) <= set(_SUBJECTS["crypto"].split())
+    assert "topics" not in screen.build_screen(conn, source="x")
+
+
+def test_a_store_with_few_saves_has_an_empty_topics_section(conn):
+    _person(conn, "x:user:1", name="Carol")
+    schema.ensure_signal(conn, "x:user:1", "follow", "x")
+    _items(conn, "crypto", 10, who=lambda i: "x:user:1")
+
+    assert screen.build_screen(conn)["topics"] == []
+
+
+def test_a_real_sized_store_with_its_topics_fits_in_the_reader(conn):
+    """27d9badb's store had 1,184 saves on day one. The topics section rides in the same answer
+    as the cards, so together they must stay under the host's budget (about 47,000 characters)."""
+    for i in range(400):
+        eid = f"x:user:{i}"
+        _person(conn, eid, name=f"PERSON-{i}", profile={"bio": "a writer of things"})
+        schema.ensure_signal(conn, eid, "follow", "x")
+        schema.ensure_signal(conn, eid, "save", "x", count=3)
+    for k, subject in enumerate(_SUBJECTS):
+        _items(conn, subject, 400, who=lambda i, k=k: f"x:user:{(i + k * 133) % 400}")
+
+    size = len(json.dumps(screen.build_screen(conn)))
+
+    assert size < 47_000, f"a default screen with topics is {size:,} chars"

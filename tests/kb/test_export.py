@@ -143,7 +143,7 @@ def _hit_tuple(h):
     fails here rather than somewhere downstream."""
     return (h.atom_id, h.source_type, h.what_kind, h.who_id, h.who_name, h.when_ts,
             h.when_precision, h.source_url, h.description, h.snippet, h.snippet_span,
-            round(h.score, 9), h.body_state, h.body_basis,
+            h.matched, h.of, h.body_state, h.body_basis,
             h.entry_mode, json.dumps(h.payload, sort_keys=True))
 
 
@@ -159,8 +159,8 @@ def test_search_is_identical_against_the_export(built):
             a = search_atoms(live, spec["query"], **kwargs)
             b = search_atoms(exp, spec["query"], **kwargs)
             assert [_hit_tuple(h) for h in a.hits] == [_hit_tuple(h) for h in b.hits], spec
-            assert (a.ranked, a.candidates, a.cutoff, a.fts_query) == \
-                   (b.ranked, b.candidates, b.cutoff, b.fts_query), spec
+            assert (a.ranked, a.candidates, a.pool_saturated, a.fts_query) == \
+                   (b.ranked, b.candidates, b.pool_saturated, b.fts_query), spec
     finally:
         live.close()
         exp.close()

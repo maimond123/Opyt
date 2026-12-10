@@ -84,7 +84,7 @@ def search_candidates(conn: sqlite3.Connection, query: str, *,
             scored[w] = scored.get(w, 0.0) + rrf_term(rank)
             passages.setdefault(w, []).append(
                 {"when": r["when_ts"], "snippet": _excerpt(r),
-                 "score": None, "url": r["source_url"]})
+                 "url": r["source_url"]})
 
         ranked = sorted(scored, key=lambda w: scored[w], reverse=True)[:k]
     else:

@@ -305,3 +305,40 @@ def test_an_owed_link_that_is_never_a_document_settles_final_without_a_fetch():
     (A homepage is read for its card instead: `references/cards.py`.)"""
     assert documents._fetch(None, "https://youtube.com/watch?v=1", None, None) == (
         "final", None)
+
+
+def test_owed_reads_a_fixed_number_of_statements_whatever_the_posts(conn):
+    """It runs on every pick of the next link. Asking the roster once per post, a few
+    statements each, cost 600,000 statements in one 93-second scrapers run."""
+    roster.upsert_oracle(conn, "x:user:99", name="Carol")
+    _owe(conn, "xprofile:1", "https://example.com/a")
+    seen = []
+    conn.set_trace_callback(seen.append)
+    state.owed(conn, x=False)
+    one = len(seen)
+    for i in range(2, 60):
+        _owe(conn, f"xprofile:{i}", f"https://example.com/{i}")
+    seen.clear()
+    links = state.owed(conn, x=False)
+    conn.set_trace_callback(None)
+    assert len(links) == 59 and len(seen) == one
+
+
+def test_a_footprint_post_owes_while_its_author_is_on_the_roster_under_any_anchor(conn):
+    """A merge that moved the author's head keeps their posts owing; an author who left the
+    roster owes nothing; a post that is not a footprint owes whoever wrote it."""
+    roster.upsert_oracle(conn, "x:user:99", name="Carol")
+    # Carol's X id now folds to her blog, the cluster's head.
+    conn.execute("INSERT INTO entities(entity_id, canonical_id) VALUES ('x:user:99', 'blog:carol')")
+    _owe(conn, "xprofile:1", "https://example.com/a", who="x:user:99")
+    _owe(conn, "xprofile:2", "https://example.com/b", who="blog:carol")
+    _owe(conn, "xprofile:3", "https://example.com/c", who="x:user:7")
+    schema.upsert_atom(conn, {"atom_id": "saved:4", "source_type": "x", "who_id": "x:user:7",
+                             "entry_mode": "saved", "payload": {"links_owed": [
+                                 {"url": "https://example.com/d", "ref": {}}]}})
+    conn.commit()
+    owed = sorted(link.post for link in state.owed(conn, x=False))
+    assert owed == ["saved:4", "xprofile:1", "xprofile:2"]
+    # One post asked alone gives the same answers.
+    assert [state._entries(conn, p) is not None
+            for p in ("xprofile:1", "xprofile:2", "xprofile:3", "saved:4")] == [True, True, False, True]

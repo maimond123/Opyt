@@ -3,13 +3,13 @@ pipeline/kb/paper_text.py — a paper's full text for `open()`: read when the mo
 
 A paper record holds its
 abstract and a linked paper only a line, so the KB stays the size of those. When the model opens a
-paper, or a post that links papers, the full text is read then and handed back in that response;
-it is never written to the store. The extracted text is cached as a file
-outside search (`opyt_home()/paper_text/`), so a second open downloads nothing, and a paper with no
-open PDF is not asked again for a day.
+paper, its full text is read then and handed back in that response; it is never written to the
+store. The extracted text is cached as a file outside search (`opyt_home()/paper_text/`), so a
+second open, or the next part of a long one, downloads nothing, and a paper with no open PDF is not
+asked again for a day.
 
-Clients cap one tool result (Claude Code refuses one over ~25k tokens), so the papers one open
-returns share `BUDGET` characters, and one open reads at most `MAX_READS` papers it has not cached.
+A long full text comes in parts like any opened text (`retrieval/local.py`). A post that links
+papers lists them, each with the id `open()` reads it by, and reads none of them itself.
 """
 
 from __future__ import annotations
@@ -23,8 +23,6 @@ from opyt_core.paths import opyt_path
 
 from . import ingest_papers, link_cards, link_mint, link_router, owed_links
 
-BUDGET = 90_000          # characters of full text one open returns, across its papers
-MAX_READS = 3            # papers one open reads from the network; each can take a 30 s download
 _RETRY_DAYS = 1          # a paper with no open PDF is asked again after this
 _DIR = "paper_text"
 
@@ -39,6 +37,16 @@ def cached(key: str) -> str | None:
         return _file(key, ".txt").read_text()
     except OSError:
         return None
+
+
+def drop(key: str) -> None:
+    """Delete this paper's cached text and its no-PDF stamp, for `forget`. Never raises: a file
+    that will not delete leaves a rebuildable cache, never a failed forget."""
+    for ext in (".txt", ".none"):
+        try:
+            _file(key, ext).unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _asked_lately(key: str) -> bool:
@@ -70,12 +78,9 @@ def read(paper: dict, key: str) -> str | None:
     return text or None
 
 
-def section(text: str, limit: int) -> tuple[str, bool]:
-    """The `## Full text` block an open appends, clipped to `limit`, and whether it was clipped."""
-    clipped = len(text) > limit
-    shown = text[:limit]
-    note = f"\n\n[First {limit:,} of {len(text):,} characters.]" if clipped else ""
-    return f"\n\n## Full text\n\n{shown}{note}\n", clipped
+def section(text: str) -> str:
+    """The `## Full text` block an open appends."""
+    return f"\n\n## Full text\n\n{text}\n"
 
 
 def _url_of(ref: str) -> str | None:
@@ -111,14 +116,12 @@ def open_unstored(ref: str) -> dict | None:
         return None
     text = read(paper, ingest_papers.paper_atom_id(paper) or url)
     raw = ingest_papers.paper_to_markdown_full(paper, None)
-    clipped = True
     if text:
-        block, clipped = section(text, BUDGET)
-        raw += block
+        raw += section(text)
     return {"atom_id": ref, "stored": False, "source_type": "paper", "what_kind": "artifact",
             "source_url": paper.get("url") or url, "description": paper.get("title") or "",
+            "body_state": "complete" if text else "partial", "body_basis": "observed",
             "raw": raw, "raw_available": True,
-            "body_state": "partial" if clipped else "complete", "body_basis": "observed",
             "payload": {"title": paper.get("title") or "", "year": paper.get("year"),
                         "venue": paper.get("venue") or "",
                         "authors": [a.get("name") for a in paper.get("authors") or []
@@ -139,8 +142,9 @@ def of_record(row: sqlite3.Row) -> str | None:
 
 def linked(conn: sqlite3.Connection, atom_id: str, raw: str | None) -> list[dict]:
     """The papers a post links, in order — the paper links in its text, then any record naming the
-    post as its referrer — each with its full text while `BUDGET` lasts. A paper past the budget,
-    or past `MAX_READS` network reads, comes back with the id `open()` reads it by."""
+    post as its referrer — each with its `url`, the `open_id` that `open()` reads it by, and its
+    title where the store or a link card has one. No paper is read here: a post's answer stays
+    within one client's limit, and each paper's text comes from its own `open`."""
     entries: list[dict] = []
     seen: set[str] = set()
     for url in owed_links.paper_urls(raw or ""):
@@ -159,35 +163,9 @@ def linked(conn: sqlite3.Connection, atom_id: str, raw: str | None) -> list[dict
             rec = _record(conn, aid)
             entries.append({"url": rec["source_url"], "open_id": aid, "_rec": rec})
 
-    left, reads, out = BUDGET, 0, []
     for e in entries:
         rec = e.pop("_rec")
         title = (json.loads(rec["payload"] or "{}").get("title") if rec else None) or (
             (link_cards.stored(conn, e["url"]) or link_cards.Card("", "")).title)
-        e.update(title=title or "", full_text=None)
-        text = None
-        if left > 0 and (cached(e["open_id"]) is not None or reads < MAX_READS):
-            reads += cached(e["open_id"]) is None
-            paper = None if rec else ingest_papers.paper_from_url(e["url"])
-            if rec:
-                text = of_record(rec)
-            elif paper:
-                e["title"] = e["title"] or paper.get("title") or ""
-                text = read(paper, e["open_id"])
-            if not rec and not paper:
-                e["note"] = "No registry identifies this paper; its link and line are in the post."
-            elif not text:
-                e["note"] = "No open PDF; open(open_id) returns its abstract or line."
-        else:
-            e["note"] = "Past this open's size budget; open(open_id) returns its full text."
-        if text:
-            if len(text) <= left or not out or all(o["full_text"] is None for o in out):
-                shown = text[:left]
-                e.update(full_text=shown, chars=len(text))
-                if len(shown) < len(text):
-                    e["note"] = f"First {len(shown):,} of {len(text):,} characters."
-                left -= len(shown)
-            else:
-                e["note"] = "Past this open's size budget; open(open_id) returns its full text."
-        out.append(e)
-    return out
+        e["title"] = title or ""
+    return entries

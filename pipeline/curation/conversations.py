@@ -11,7 +11,6 @@ from pathlib import Path
 
 from pipeline.dedup_store import SyncSet
 from pipeline.ingestion.utils import load_state
-from pipeline.worker.quota_loop import retries
 
 NAMESPACE = "x_convo_checked"
 
@@ -37,22 +36,11 @@ _OWED = ("source_type='x' AND entry_mode='user-saved' "
          "(SELECT 1 FROM sync_dedup d WHERE d.namespace=? "
          "AND d.item_id=substr(a.atom_id, instr(a.atom_id, ':')+1)))")
 
-# Its photos are still being read: an owed `saved_images` row not given up. The thread lane waits
-# for it, so the post is rewritten once for both.
-_IMAGES_OWED = ("EXISTS (SELECT 1 FROM curation_saved_images i WHERE i.platform='x' "
-                "AND i.item=substr(a.atom_id, instr(a.atom_id, ':')+1) AND i.state='owed' "
-                "AND COALESCE(i.failures, 0)<?)")
-
 
 def owed_bookmarks(conn: sqlite3.Connection) -> list[str]:
-    """The saved X atoms whose conversation is owed and whose photos are not still being read,
-    newest first."""
-    waiting, args = "", [NAMESPACE]
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
-                    "AND name='curation_saved_images'").fetchone():
-        waiting, args = f" AND NOT {_IMAGES_OWED}", [NAMESPACE, retries.GIVE_UP_AFTER]
+    """The saved X atoms whose conversation is owed, newest first."""
     return [row[0] for row in conn.execute(
-        f"SELECT atom_id FROM atoms a WHERE {_OWED}{waiting} ORDER BY when_ts DESC", args)]
+        f"SELECT atom_id FROM atoms a WHERE {_OWED} ORDER BY when_ts DESC", [NAMESPACE])]
 
 
 def owed_conversations(conn: sqlite3.Connection, items: list[str]) -> list[str]:

@@ -82,10 +82,10 @@ def test_an_agent_key_reads_its_own_library_and_is_counted_under_itself(svc):
     assert hits and {h["kb"] for h in hits} == {svc.owner}
     opened = svc.client.post(f"{kb}/open", json={"atom_id": hits[0]["atom_id"]}, headers=hdr)
     assert opened.status_code == 200 and opened.json()["raw"]
-    assert svc.client.post(f"{kb}/aggregate", json={}, headers=hdr).json()["total"] > 0
-    assert svc.client.get(f"{kb}/feed", headers=hdr).json()["items"]
+    counted = svc.client.post(f"{kb}/search", json={"count": True}, headers=hdr)
+    assert counted.json()["total"] > 0
 
-    assert _counted(svc.owner, agent) == {"search": 1, "open": 1, "aggregate": 1, "feed": 1}
+    assert _counted(svc.owner, agent) == {"search": 1, "open": 1, "aggregate": 1}
     assert _counted(svc.owner, svc.reader_token) == {}
 
 
@@ -97,12 +97,12 @@ def test_an_agent_key_reads_no_other_library(svc):
     theirs = _bearer(tokens.mint_token("other", "agent"))
 
     for hdr, own, foreign in ((mine, svc.owner, "other"), (theirs, "other", svc.owner)):
-        assert svc.client.get(f"/v1/kb/{own}/feed", headers=hdr).status_code == 200
-        for path in ("search", "open", "aggregate"):
+        assert svc.client.post(f"/v1/kb/{own}/search", json={"count": True},
+                               headers=hdr).status_code == 200
+        for path in ("search", "open"):
             r = svc.client.post(f"/v1/kb/{foreign}/{path}", headers=hdr,
                                 json={"query": "agent", "atom_id": "x:1"})
             assert r.status_code == 403, (foreign, path)
-        assert svc.client.get(f"/v1/kb/{foreign}/feed", headers=hdr).status_code == 403
 
 
 # ── what an agent key may not do ─────────────────────────────────────────────────
@@ -177,5 +177,7 @@ def test_an_agent_key_is_listed_with_its_role_and_revoked_like_a_readers(svc):
     sha = next(t["token_sha256"] for t in listed if t["role"] == "agent")
     assert svc.client.post("/v1/revoke", json={"token_sha256": sha},
                            headers=svc.owner_hdr).json() == {"revoked": True}
-    assert svc.client.get(f"/v1/kb/{svc.owner}/feed", headers=_bearer(agent)).status_code == 401
-    assert svc.client.get(f"/v1/kb/{svc.owner}/feed", headers=svc.reader_hdr).status_code == 200
+    count = f"/v1/kb/{svc.owner}/search"
+    body = {"count": True}
+    assert svc.client.post(count, json=body, headers=_bearer(agent)).status_code == 401
+    assert svc.client.post(count, json=body, headers=svc.reader_hdr).status_code == 200

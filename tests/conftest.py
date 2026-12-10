@@ -1,14 +1,12 @@
 """Repo-wide test guards.
 
-Why this exists: migrating the X/long-form image paths off `describe_image` onto the
-OCR cascade broke the seam nine test files were faking. Those tests patched
-`pipeline.processing.describe_images.describe_image` (both since deleted — the cascade lives at
-`pipeline.chart_read` now); the cascade calls `pipeline.llm_client.call`,
-so the patches stopped intercepting and the tests fell through to REAL HTTP against fake URLs
-(`https://pbs/0.jpg`) — where they HUNG rather than failed. A hang is the worst possible signal: it
-looks like a slow suite, it can spend real money, and it names neither the test nor the reason.
+Why this exists: a refactor once moved the image reader (since deleted, 2026-12-05) under the seam
+nine test files were faking, so the patches stopped intercepting and the tests fell through to REAL
+HTTP against fake URLs (`https://pbs/0.jpg`) — where they HUNG rather than failed. A hang is the
+worst possible signal: it looks like a slow suite, it can spend real money, and it names neither the
+test nor the reason.
 
-So a unit test that reaches `llm_client.call` now fails LOUDLY and says what to patch. This is the
+So a unit test that reaches a real socket now fails LOUDLY and says what to patch. This is the
 same rule the pipeline itself follows — a failure must be visible at the moment it happens, never
 degrade into something indistinguishable from working (the fail-safe rule; cf. an earlier OCR
 outage, silent for weeks because a missing transcript looks exactly like a post with no images).
@@ -17,14 +15,11 @@ Tests that genuinely want the network mark themselves:
 
     @pytest.mark.live_llm          # + the existing skipif-on-no-key guard
 
-The guard sits at `urlopen` — the ACTUAL network boundary — and not at `llm_client.call`. That
-choice matters and the first draft got it wrong: blocking `call` broke 35 tests that patch a LOWER
-seam (the backend, or `urlopen` itself) and then legitimately exercise `call` end-to-end. A guard
-that blocks the layer under test is not a guard, it is a second bug. At `urlopen` the rule is
+The guard sits at `urlopen` — the ACTUAL network boundary — and not at any client above it: a
+guard that blocks the layer under test is not a guard, it is a second bug. At `urlopen` the rule is
 simply: **whoever fakes the network wins.** A test that patches `urlopen` does so inside its own
 body, after this autouse fixture, so its patch takes precedence; only a test that reaches a REAL
-socket trips. Both backends (anthropic and openrouter) funnel through `_http_json` → `urlopen`, so
-one seam covers every provider.
+socket trips.
 
 Two seams, not one. The first version guarded only `urlopen`, and the pipeline also
 speaks `requests` — `ingest_papers._download_pdf`, the scrapers, the GitHub API. A new test calling
@@ -54,56 +49,6 @@ def _fresh_mcp_session():
 
 
 @pytest.fixture(autouse=True)
-def _a_keyed_install(monkeypatch):
-    """Every test runs as an install that holds an OpenRouter key, unless it removes it. A key is
-    what turns models on (`credentials.model_access`), and `opyt_core` loads `~/.opyt/.env` at
-    import, so without this a test's answer would depend on whether the developer running it has
-    a key of their own. The value is fake: the network guard below stops any real call. A test of
-    the free tier deletes it (`monkeypatch.delenv("OPENROUTER_API_KEY")`)."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-
-
-@pytest.fixture(autouse=True)
-def _model_routing_cache_never_resolves_to_the_real_store(tmp_path_factory, monkeypatch):
-    """`model_routing.surviving_orgs` answers from `$OPYT_HOME/model_routing_cache.json` before it
-    fetches — with no override that is the REAL user cache, so an offline test's verdict would
-    depend on whatever the live deny-list looked like the last time a rail ran. Same shape as
-    `_stats_file` above, reads instead of writes. Function-scoped and fresh per test: successful
-    fake-endpoint fetches WRITE the cache unconditionally, and a session-shared file would let one
-    test's write become another test's cached verdict. The network guard below still covers the
-    fetch a miss falls through to."""
-    from pipeline import model_routing
-    p = tmp_path_factory.mktemp("mr-cache") / "model_routing_cache.json"
-    monkeypatch.setattr(model_routing, "_cache_path", lambda: p)
-
-
-@pytest.fixture(autouse=True)
-def _chart_model_pinned(monkeypatch):
-    """`read_image` checks its model against the network-backed catalog on first use — a seam
-    the files faking `llm_client.call` never patch, so unpinned it trips the network guard
-    below. Pin the model per test; a test exercising the check calls
-    `_reset_stage_for_tests()` (which clears the pin) and patches
-    `model_routing.chart_model_unroutable` itself."""
-    from pipeline import chart_read
-    monkeypatch.setattr(chart_read, "_RESOLVED", chart_read.CHART_MODEL)
-
-
-@pytest.fixture(autouse=True)
-def _rail_preflight_pinned_open(monkeypatch):
-    """A rail that can call a model runs `models_unroutable` before spending, and its preflight is
-    a network-backed catalog check — a seam the rail tests (which fake locks, budgets, and
-    ingesters) never patch. Pinned OPEN per test. The rails bind the name at import
-    (`from ... import models_unroutable`), so the pin must land on each rail module, not on
-    `model_routing`; `tests/kb/test_rail_gate.py` reaches the real function through
-    `model_routing`, which stays unpinned for exactly that reason.
-
-    Frontier's searches and admissions run in the scrapers process (`background`) and
-    publishing, under its gate."""
-    from pipeline import background
-    monkeypatch.setattr(background, "models_unroutable", lambda rail: None)
-
-
-@pytest.fixture(autouse=True)
 def _robots_txt_pinned_absent(monkeypatch):
     """Every web read asks its origin's robots.txt first (`robots.check`, from
     `host_access.request`): a network read the tests that fake a page never patch, so unpinned
@@ -112,6 +57,16 @@ def _robots_txt_pinned_absent(monkeypatch):
     from pipeline import robots
     monkeypatch.setattr(robots, "_read", lambda origin, user_agent: robots.ALLOW_ALL)
     monkeypatch.setattr(robots, "_CACHE", {})
+
+
+@pytest.fixture(autouse=True)
+def _substack_probe_pinned_unanswered(monkeypatch):
+    """Adding a site by URL asks its host whether Substack serves it (`publication.probe_host`),
+    over `curl_cffi`, which the network guard below does not see. Pinned to "the host did not
+    answer", which stores nothing and leaves resolution as it was. A test of the probe sets its
+    own answer."""
+    from pipeline.platforms.substack import publication
+    monkeypatch.setattr(publication, "probe_host", lambda host: None)
 
 
 def pytest_configure(config):
@@ -150,9 +105,9 @@ def _block_live_network(request, monkeypatch):
         # Name the CALLER. `pytrace=False` (below) suppresses the traceback — which is what keeps
         # the failure readable — so without this the message says a live call happened but not from
         # where, and every diagnosis becomes a manual grep. The pipeline frames are the only ones
-        # that matter; urllib/llm_client plumbing is noise.
+        # that matter; urllib plumbing is noise.
         import traceback
-        _plumbing = ("llm_client.py", "circuit_breaker.py", "concurrency.py")
+        _plumbing = ("circuit_breaker.py", "concurrency.py")
         frames = [f"{f.filename.split('/')[-1]}:{f.lineno} {f.name}"
                   for f in traceback.extract_stack()
                   if "/pipeline/" in f.filename
@@ -160,18 +115,16 @@ def _block_live_network(request, monkeypatch):
         where = "\n  via " + "\n  via ".join(reversed(frames)) if frames else ""
         # `pytest.fail` raises an OutcomeException — a BaseException, NOT an Exception. That is
         # deliberate and load-bearing. The pipeline is full of fail-safe `except Exception` handlers
-        # (a vision failure skips the image, a triage failure approves-all, a breaker counts the
-        # error), and an `AssertionError` here got LAUNDERED by exactly those: the first draft of
-        # this guard was swallowed by `url_triage`'s catch-all into a silent "approve-all gray"
-        # degradation, and its errors also tripped the shared `openrouter` breaker, which then
-        # fail-fasted an unrelated live test. A guard whose whole purpose is to make a hidden call
+        # (a failed fetch skips, a triage failure approves-all, a breaker counts the error), and
+        # an `AssertionError` here got LAUNDERED by exactly those: the first draft of this guard
+        # was swallowed by `url_triage`'s catch-all into a silent "approve-all gray" degradation,
+        # and its errors also tripped a shared breaker, which then fail-fasted an unrelated test. A guard whose whole purpose is to make a hidden call
         # VISIBLE must not be catchable by the same handlers that hide things.
         pytest.fail(
             f"LIVE NETWORK CALL from a unit test — {url}{where}\n"
             f"Something reached a real socket through an unpatched seam. Patch the collaborator "
-            f"the code ACTUALLY calls (e.g. `chart_read.read_image` for image reads — see the "
-            f"`ocr` fixture in tests/kb/conftest.py), or mark the test @pytest.mark.live_llm if "
-            f"the call is intended.", pytrace=False)
+            f"the code ACTUALLY calls, or mark the test @pytest.mark.live_llm if the call is "
+            f"intended.", pytrace=False)
 
     monkeypatch.setattr(urllib.request, "urlopen", _blocked)
     try:

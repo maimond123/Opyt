@@ -3,8 +3,8 @@ fetched first, then written with its task's completion in one transaction."""
 import json
 from dataclasses import dataclass, replace
 
-from pipeline.kb import derive, ingest_github, schema
-from pipeline.oracles.sources.inputs import image_cache, save_images
+from pipeline.kb import derive, schema
+from pipeline.oracles.sources.inputs import image_cache
 from pipeline.kb.ingest_common import store_atom
 from pipeline.kb.writes import write_tx
 from pipeline.timeparse import utc_now
@@ -14,12 +14,11 @@ from pipeline.oracles import roster
 
 from pipeline.oracles.sources.archive.adapter import Adapter
 from pipeline.oracles.sources.archive.blog import Blog
-from pipeline.oracles.sources.archive.github import Github
 from pipeline.oracles.sources.archive.openalex import OpenAlex
 from pipeline.oracles.sources.archive import state
 from pipeline.oracles.sources.archive.substack import Substack
 
-ADAPTERS: dict[str, Adapter] = {"blog": Blog(), "substack": Substack(), "github": Github(), "openalex": OpenAlex()}
+ADAPTERS: dict[str, Adapter] = {"blog": Blog(), "substack": Substack(), "openalex": OpenAlex()}
 
 
 @dataclass(frozen=True)
@@ -31,14 +30,10 @@ class Work:
 
 def begin(conn, parent, source_type, url, *, author_name=None, since=None, handle=None, topics=None, **kwargs):
     """Called only for a source discovery was sure of or the user added. Sends no request: the
-    walk's reads do. A GitHub account gets no entity here; its repos write it, under the login
-    GitHub spells (`derive.derive_github`), and `resolve` joins it to the Oracle that added it."""
+    walk's reads do."""
     oracle = parent.footprint.oracle
-    if source_type == "github" and not ingest_github._github_owner(url):
-        return None
     entity = (derive.blog_entity_id(url) if source_type == "blog" else
               derive.substack_entity_id(handle, url) if source_type == "substack" else None)
-    referenced_repo = source_type == "github" and bool(ingest_github.github_owner_repo(url))
     # Identity writers commit internally, so they run before the guarded transaction that
     # creates owed work, never inside write_tx.
     if entity and roster.on_roster(conn, oracle):
@@ -48,7 +43,7 @@ def begin(conn, parent, source_type, url, *, author_name=None, since=None, handl
             return {"archive_started": True}
         spec = {"type": source_type, "url": url, "author": author_name, "handle": handle,
                 "entity": entity, "since": since.isoformat() if since else None, "topics": topics,
-                "entry_mode": "author_referenced" if referenced_repo else "oracle-footprint"}
+                "entry_mode": "oracle-footprint"}
         state.start(conn, parent.key, oracle, spec, ADAPTERS[source_type].initial(spec), utc_now())
     return {"archive_started": True, "added": 0}
 
@@ -73,11 +68,8 @@ def offer(conn, parent, now):
 
 def _write(conn, atom, text, *, work):
     work.parent.footprint.authors.add(atom["who_id"])
-    old = conn.execute("SELECT entry_mode FROM atoms WHERE atom_id=?", (atom["atom_id"],)).fetchone()
-    if old and atom["source_type"] != "github":
+    if conn.execute("SELECT 1 FROM atoms WHERE atom_id=?", (atom["atom_id"],)).fetchone():
         return
-    if old and old[0] == "user-saved":
-        atom = {**atom, "entry_mode": "user-saved"}
     store_atom(conn, atom, text)
 
 
@@ -101,12 +93,9 @@ def fetch(conn, work, ctx):
     data = json.loads(work.task["data"])
     if work.task["kind"] == "page":
         return adapter.page(spec, data, ctx)
-    images = image_cache(ctx)
+    image_cache(ctx)                     # the adapters render from `ctx.cache["images"]`
     held: list[tuple[dict, str]] = []
-    try:
-        result = adapter.document(conn, spec, data, ctx, lambda atom, text: held.append((atom, text)))
-    finally:
-        save_images(images)
+    result = adapter.document(conn, spec, data, ctx, lambda atom, text: held.append((atom, text)))
     with write_tx(conn, site="archive.document"):
         if ctx.lease_lost() or not state.current(conn, work.walk) or not roster.on_roster(conn, work.walk.canonical_id):
             raise Changed("archive changed or its Oracle was forgotten")

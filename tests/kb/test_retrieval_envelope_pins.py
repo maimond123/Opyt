@@ -1,6 +1,6 @@
-"""The four reads' envelopes, pinned byte for byte.
+"""The three reads' envelopes, pinned byte for byte.
 
-`search`, `open`, `aggregate` and `feed` are what a host reads, so their keys, key order, values,
+`search`, `open` and `aggregate` are what a host reads, so their keys, key order, values,
 notice wording and `cite` links are behavior. The service's routes are pinned the same way in
 `tests/service/test_wire_contract.py`, and riders in `test_server_riders_pins.py`; this file pins
 the flows underneath both, over the user's own store, a file peer and an unreadable `kb=`.
@@ -27,7 +27,7 @@ from pipeline.retrieval import peers
 from tests.kb.test_search_envelope import _add, _corpus
 
 _READS = {"search": kb_entry.run_kb_search, "open": kb_entry.kb_open,
-          "aggregate": kb_entry.kb_aggregate, "feed": kb_entry.kb_feed}
+          "aggregate": kb_entry.kb_aggregate}
 
 GOLDEN = Path(__file__).with_name("retrieval_envelopes.json")
 CAPTURE = os.environ.get("OPYT_RETRIEVAL_CAPTURE") == "1"
@@ -80,7 +80,6 @@ SEARCHES = {
     "search_who_id_list": dict(query="agent", who_id=["github:root", "x:user:1"]),
     "search_date_window_undated": dict(query="agent", date_from="2024-06", date_to="2025"),
     "search_filters_match_nothing": dict(query="agent", source_type="substack"),
-    "search_scoped_frontier": dict(query="agent", entry_mode="frontier", k=20),
     "search_scoped_list": dict(query="agent", entry_mode=["user-saved"]),
     "search_kind_and_source": dict(query="agent", what_kind="artifact", source_type="github"),
 }
@@ -101,6 +100,12 @@ def test_a_malformed_date_raises_before_anything_opens(store):
     _check("search_bad_date_error", {"error": str(e.value)}, store)
 
 
+def test_asking_for_topic_finds_raises_before_anything_opens(store):
+    with pytest.raises(ValueError) as e:
+        _READS["search"]("agent", entry_mode="frontier", k=20)
+    _check("search_topic_finds_refused", {"error": str(e.value)}, store)
+
+
 def test_open(store):
     _check("open_github", _READS["open"]("github:root/agentkit"), store)
     _check("open_undated_x", _READS["open"]("x:2"), store)
@@ -116,29 +121,18 @@ def test_aggregate(store):
     _check("aggregate_scope_nothing", _READS["aggregate"]({"source_type": "substack"}), store)
 
 
-def test_feed(store):
-    first = _READS["feed"](limit=2)
-    _check("feed_seed_page", first, store)
-    _check("feed_after_cursor", _READS["feed"](since="2000-01-01 00:00:00", since_id="", limit=2),
-           store)
-    _check("feed_all_modes", _READS["feed"](entry_mode=["frontier", "user-saved"]), store)
-    _check("feed_dated_window", _READS["feed"](date_from="2025"), store)
-
-
 def test_a_file_peer(store):
     peers.add("friend", opyt_db(), "Friend's KB")
     _check("peer_search", _READS["search"]("agent framework", kb="friend"), store)
     _check("peer_search_who_unresolved", _READS["search"]("agent", who="@x", kb="friend"), store)
     _check("peer_open", _READS["open"]("x:1", kb="friend"), store)
     _check("peer_aggregate", _READS["aggregate"](kb="friend"), store)
-    _check("peer_feed", _READS["feed"](kb="friend", as_kb="alex"), store)
 
 
 def test_an_unreadable_kb(store):
     peers.add("gone", store / "missing.db")
     for verb, call in (("search", lambda kb: _READS["search"]("agent", kb=kb)),
                        ("open", lambda kb: _READS["open"]("x:1", kb=kb)),
-                       ("aggregate", lambda kb: _READS["aggregate"](kb=kb)),
-                       ("feed", lambda kb: _READS["feed"](kb=kb))):
+                       ("aggregate", lambda kb: _READS["aggregate"](kb=kb))):
         _check(f"unknown_{verb}", call("nobody"), store)
         _check(f"unreadable_{verb}", call("gone"), store)

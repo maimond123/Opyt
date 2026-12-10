@@ -87,14 +87,11 @@ def test_an_unwritable_marker_still_returns_results(tools, monkeypatch):
     assert out["hits"]
 
 
-def test_the_latest_notice_and_the_offer_never_both_ride(tools, monkeypatch):
-    """Mutually exclusive by construction. `latest` counts the READER's own arrivals, so riding
-    it on a foreign result would tell them their library grew because they looked at somebody
-    else's knowledge base."""
-    monkeypatch.setattr("pipeline.arrivals.notice.notice", lambda conn, now: {"arrived": 7})
-
+def test_the_offer_rides_a_foreign_result_and_never_the_readers_own(tools):
+    """Sharing back is about somebody else's knowledge base: the reader's own search never
+    carries it."""
     foreign = tools.search("agent framework", kb=PEER)
-    assert _offers(foreign) and "latest" not in foreign
+    assert _offers(foreign)
 
     own = tools.search("agent framework")
-    assert _offers(own) == [] and own.get("latest")
+    assert _offers(own) == []

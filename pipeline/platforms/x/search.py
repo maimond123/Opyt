@@ -46,8 +46,8 @@ def search_posts(client: XClient, raw_query: str, *, product: str = "Top",
 
 def parse_posts(data: dict) -> list[dict]:
     """The posts on one search page. A response without the search timeline raises
-    (`collection_page.Incomplete`) rather than reading as a quiet day: an empty page moves a
-    watch's window past posts it never saw.
+    (`collection_page.Incomplete`) rather than reading as a quiet day: an empty page would
+    report posts that are there as none.
 
     Each post is an item entry holding `tweet_results`; the page's other entries (its cursors, a
     "relevance prompt") hold none."""

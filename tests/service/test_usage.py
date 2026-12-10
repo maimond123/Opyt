@@ -36,7 +36,7 @@ def test_same_day_reads_aggregate_to_one_row(svc):
 
 def test_each_tool_gets_its_own_row(svc):
     svc.client.post(f"/v1/kb/{svc.owner}/search", json={"query": "agent"}, headers=svc.reader_hdr)
-    svc.client.post(f"/v1/kb/{svc.owner}/aggregate", json={}, headers=svc.reader_hdr)
+    svc.client.post(f"/v1/kb/{svc.owner}/search", json={"count": True}, headers=svc.reader_hdr)
 
     assert [(r["tool"], r["n"]) for r in _rows()] == [("aggregate", 1), ("search", 1)]
 
@@ -57,7 +57,7 @@ def test_zero_results_counted(svc):
 
 
 def test_a_non_search_tool_never_sets_zero_results(svc):
-    svc.client.post(f"/v1/kb/{svc.owner}/aggregate", json={}, headers=svc.reader_hdr)
+    svc.client.post(f"/v1/kb/{svc.owner}/search", json={"count": True}, headers=svc.reader_hdr)
     assert _rows()[0]["zero_results"] == 0
 
 

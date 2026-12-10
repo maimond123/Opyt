@@ -213,27 +213,6 @@ def store_atom(conn, atom: dict, text: str, *,
         writes.after_commit(conn, on_written)
 
 
-# The one machine lane an atom can be promoted out of. Named explicitly (an allow-list), so a mode
-# added later is never promoted by default.
-_PROMOTABLE_FROM = "frontier"
-
-
-def promote_atom(conn, atom_id: str, entry_mode: str) -> None:
-    """Flip a machine-found atom to the human-attested mode of the ingest that just touched it.
-
-    One-way: the WHERE clause only matches a `frontier` row. `entry_mode` is the caller's mode; a
-    non-human mode is a no-op, so every presence-hit site can call this unconditionally.
-    `promoted_at` is stamped because `latest` and search's `since` key on `COALESCE(promoted_at,
-    first_seen)`. Returns nothing: promotion is never reported to a user.
-    """
-    if entry_mode not in schema.HUMAN_ATTESTED:
-        return                           # a machine-lane ingest attests nothing
-    with writes.write_tx(conn, site="atom.promote"):
-        conn.execute(
-            "UPDATE atoms SET entry_mode = ?, promoted_at = datetime('now') "
-            " WHERE atom_id = ? AND entry_mode = ?", (entry_mode, atom_id, _PROMOTABLE_FROM))
-
-
 # ── Long-form producer-pool policy (blog + Substack) ───────────────────────────────
 # Far smaller than `OPYT_INGEST_WORKERS` (X): provider fan-out is capped downstream by the
 # content-gate and VLM semaphores, so this bounds how many posts are in flight, and its cost is RAM.

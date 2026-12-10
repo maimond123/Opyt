@@ -37,15 +37,10 @@ def _article(url=_POST_URL, title="Scaling Agents", date="2024-01-15", content=_
 
 def _patch(monkeypatch, entries, articles):
     """Patch the discovery arms + the per-post trafilatura fetch. `entries` = [{url, lastmod}];
-    `articles` maps url → article dict (or None → the fetch extracts nothing).
-
-    Discovery now unions the sitemap baseline with a hub-harvest arm (link_discovery). These loop
-    tests only care about the baseline, so `harvest_hub_links` is stubbed to `[]` — union discovery
-    then degrades to exactly the patched sitemap entries (no network, no LLM triage)."""
+    `articles` maps url → article dict (or None → the fetch extracts nothing)."""
     from pipeline.platforms.web import discover as src
     from pipeline.platforms.web import article as web_article
     monkeypatch.setattr(src, "fetch_sitemap_urls", lambda base: [dict(e) for e in entries])
-    monkeypatch.setattr(src, "harvest_hub_links", lambda base: [])
     monkeypatch.setattr(web_article, "fetch_article", lambda url: articles.get(url))
     # The date cascade's one live NETWORK arm is part of the offline seam: stub the feed
     # cross-reference so these loop tests never touch a live feed. (The Wayback helper is off-path —

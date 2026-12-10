@@ -65,16 +65,12 @@ def test_a_substack_begins_its_walk(conn, begun):
     assert begun.calls[0]["handle"] == "carol"
 
 
-def test_github_begins_its_walk(conn, begun):
+def test_a_github_account_is_never_walked(conn, begun):
+    """A found GitHub row left from before 2026-12-05 ends unsupported and begins nothing."""
     out = onboard_footprint(conn, "x:user:7", [_src("github", "https://github.com/simonw")],
                             begin=begun)
-    assert out["ingested"] == 1 and begun.calls[0]["url"] == "https://github.com/simonw"
-
-
-def test_a_github_url_naming_nothing_is_skipped(conn):
-    out = onboard_footprint(conn, "x:user:7", [_src("github", "https://github.com")],
-                            begin=lambda *a, **k: None)
-    assert out["ingested"] == 0 and out["results"][0]["action"] == "skipped"
+    assert out["ingested"] == 0 and out["results"][0]["action"] == "unsupported"
+    assert begun.calls == []
 
 
 # ── boundaries ─────────────────────────────────────────────────────────────────
@@ -85,7 +81,7 @@ def test_a_source_that_raises_is_an_error_and_the_rest_go_on(conn, begun):
             raise TimeoutError("read timed out")
         return begun(conn, url, **kw)
     out = onboard_footprint(conn, "x:user:7", [_src("blog", "https://slow.dev"),
-                                               _src("github", "https://github.com/simonw")],
+                                               _src("substack", "https://simonw.substack.com")],
                             begin=begin)
     assert out["errors"] == 1 and out["ingested"] == 1
 

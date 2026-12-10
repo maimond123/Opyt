@@ -26,10 +26,17 @@ def _local(owner, spec, as_kb=None):
     return kb_entry.run_kb_search(**spec, kb=owner, as_kb=as_kb)
 
 
+# What an install sends with every search since searches page
+# (docs/plans/2026-12-07-answers-fit-the-client.md): the first page. A body with no `offset` is
+# an older install's, answered as it always was (`test_paging.py`).
+FIRST_PAGE = {"offset": 0}
+
+
 @pytest.mark.parametrize("spec", _QUERIES, ids=lambda s: json.dumps(s, sort_keys=True))
 def test_the_hop_changes_nothing_about_a_search(svc, spec):
     """Every shape the read path has, over HTTP, against the in-process answer."""
-    got = svc.client.post(f"/v1/kb/{svc.owner}/search", json=spec, headers=svc.reader_hdr)
+    got = svc.client.post(f"/v1/kb/{svc.owner}/search", json={**spec, **FIRST_PAGE},
+                          headers=svc.reader_hdr)
     assert got.status_code == 200, got.text
     assert got.json() == _local(svc.owner, spec)
 
@@ -40,8 +47,8 @@ def test_as_kb_relabels_the_envelope_and_changes_nothing_else(svc, spec):
     with one must equal the in-process answer computed with the same label — every hit, score,
     notice and trace field, not just the `kb` keys. A field that quietly took a different path
     when a label was present would be the split leaking into routing."""
-    got = svc.client.post(f"/v1/kb/{svc.owner}/search", json={**spec, "as_kb": "leo"},
-                          headers=svc.reader_hdr)
+    got = svc.client.post(f"/v1/kb/{svc.owner}/search",
+                          json={**spec, **FIRST_PAGE, "as_kb": "leo"}, headers=svc.reader_hdr)
     assert got.status_code == 200, got.text
     assert got.json() == _local(svc.owner, spec, as_kb="leo")
 
@@ -96,10 +103,10 @@ def test_the_hop_changes_nothing_about_open(svc):
     assert got.json()["raw"], "the snapshot body must survive the hop"
 
 
-def test_the_hop_changes_nothing_about_aggregate(svc):
+def test_the_hop_changes_nothing_about_a_count(svc):
     for scope in (None, {"tags": ["ai-agents"]}, {"source_type": "github"},
                   {"date_from": "2025-01-01"}):
-        got = svc.client.post(f"/v1/kb/{svc.owner}/aggregate", json={"scope": scope},
-                              headers=svc.reader_hdr)
+        got = svc.client.post(f"/v1/kb/{svc.owner}/search",
+                              json={**(scope or {}), "count": True}, headers=svc.reader_hdr)
         assert got.status_code == 200, got.text
         assert got.json() == kb_entry.kb_aggregate(scope=scope, kb=svc.owner), scope

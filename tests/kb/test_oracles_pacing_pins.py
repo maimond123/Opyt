@@ -35,8 +35,7 @@ def test_refresh_pacing():
     assert windows.OVERLAP == timedelta(hours=6)
     assert windows.X_RESUME_OVERLAP == timedelta(minutes=10)
     assert freshness.STALE_FRACTION_ATTENTION == 0.5
-    assert windows.FLAT_TTL_HOURS == {"x": 72.0, "substack": 168.0,
-                                      "blog": 336.0, "github": 336.0}
+    assert windows.FLAT_TTL_HOURS == {"x": 72.0, "substack": 168.0, "blog": 336.0}
     assert windows.DEFAULT_TTL_HOURS == 168.0
     assert windows.TTL_JITTER == 0.10
 

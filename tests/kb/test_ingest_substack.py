@@ -63,9 +63,6 @@ def _patch(monkeypatch, posts, *, bodies=None):
 # ── the happy path: one public post → one full-body footprint atom ────────────────
 
 
-# ── D: VLM describes inline images → the description becomes searchable body text ──
-
-
 # ── policy B: the second run skips already-ingested posts BEFORE any re-fetch ──────
 
 
@@ -115,18 +112,13 @@ def test_atom_from_url_mints_referenced_post(conn, monkeypatch):
 _IMG_BODY = _BODY + "<p><img src='https://substack-post-media.s3.amazonaws.com/c.png'></p>"
 
 
-def test_a_referenced_post_reads_no_image(conn, monkeypatch, ocr):
-    """An Oracle linked it, so it was pulled in automatically: its images are never read."""
+@pytest.mark.parametrize("entry_mode", ["author_referenced", "user-saved"])
+def test_a_posts_image_is_saved_by_url(conn, monkeypatch, entry_mode):
     _patch_post(monkeypatch, _full_post(710, body=_IMG_BODY))
-    assert fp.substack_atom_from_url(conn, "https://joe.substack.com/p/essay")
-    assert ocr.calls == []
-
-
-def test_a_hopper_saved_post_reads_its_images(conn, monkeypatch, ocr):
-    _patch_post(monkeypatch, _full_post(711, body=_IMG_BODY))
     assert fp.substack_atom_from_url(conn, "https://joe.substack.com/p/essay",
-                                     entry_mode="user-saved")
-    assert len(ocr.calls) == 1
+                                     entry_mode=entry_mode) == "substack:710"
+    assert "https://substack-post-media.s3.amazonaws.com/c.png" in schema.read_body(
+        conn, "substack:710")
 
 
 def test_atom_from_url_not_a_post(conn):

@@ -16,7 +16,7 @@ import pytest
 from pipeline.circuit_breaker import CircuitOpenError
 from pipeline.platforms.papers import openalex
 from pipeline.platforms.papers import registry as paper_registry
-from pipeline.platforms.errors import SourceError
+from pipeline.platforms.errors import Refused, SourceError
 
 
 class _Recording:
@@ -38,6 +38,9 @@ class _Recording:
 class _Open:
     def call(self, _fn, **_kw):
         raise CircuitOpenError("api.openalex.org", 900.0)
+
+    def last_failure(self):
+        return "TimeoutError: timed out"          # opened on a failure that is not a refusal
 
 
 def _client():
@@ -357,12 +360,15 @@ def test_an_open_breaker_raises_source_error_without_a_request(monkeypatch, meth
 
 
 @pytest.mark.parametrize("method, arg", _EVERY_LOOKUP)
-def test_a_429_raises_source_error_and_counts_as_a_breaker_failure(monkeypatch, method, arg):
-    monkeypatch.setattr(paper_registry, "host_request",
-                        lambda *_a, **_kw: SimpleNamespace(status_code=429))
+def test_a_429_is_a_daily_limit_refusal_and_counts_as_a_breaker_failure(monkeypatch, method, arg):
+    """OpenAlex's 429 is its daily budget spent: a `Refused` (a `SourceError`), counted."""
+    monkeypatch.setattr(paper_registry, "host_request", lambda *_a, **_kw: SimpleNamespace(
+        status_code=429, headers={}, json=lambda: {"message": "Insufficient budget."}))
     breaker = _Recording()
-    with pytest.raises(SourceError, match="429"):
+    with pytest.raises(Refused) as refused:
         getattr(openalex.OpenAlexClient(breaker=breaker), method)(arg)
+    assert isinstance(refused.value, SourceError)
+    assert (refused.value.source, refused.value.reason) == ("openalex", "daily_limit")
     assert breaker.outcomes == ["failure"]
 
 

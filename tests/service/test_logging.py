@@ -53,7 +53,7 @@ def test_websocket_lines_carry_no_address_and_no_session():
     ("/x-signin/link-secret/claim", "/x-signin/-/claim"),
     ("/x-signin/s/sess-secret/status", "/x-signin/s/-/status"),
     ("/v1/x-signin/collect", "/v1/x-signin/collect"),
-    ("/v1/kb/a3f9c2e1b704/feed?since=2026-10-12&since_id=x", "/v1/kb/a3f9c2e1b704/feed"),
+    ("/v1/pages/export?page=2&token=x", "/v1/pages/export"),
 ])
 def test_access_lines_carry_no_credential_from_the_url(path, kept):
     """The connector's sign-in returns from Google with a one-time code in the query string, and

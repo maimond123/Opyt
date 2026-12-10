@@ -46,6 +46,13 @@ def test_an_or_query_leaves_out_stopwords(query, want):
     assert fts_query(query) == want
 
 
+def test_a_hits_words_are_the_searched_words_each_once():
+    """What `matched` counts against: the words `fts_query` ORs, a repeat counted once."""
+    from pipeline.retrieval.rank import query_words
+    assert query_words("Wegovy pill oral PILL the") == ["Wegovy", "pill", "oral"]
+    assert query_words("the") == ["the"] and query_words("") == []
+
+
 def test_a_query_of_only_common_words_has_no_content_words():
     from pipeline.retrieval.rank import content_words
     assert content_words("what is the best agent") == ["best", "agent"]

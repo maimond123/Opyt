@@ -1,7 +1,7 @@
 """
 pipeline/kb/schema.py — the atom-KB store: DDL and the writers every ingest shares.
 
-Atoms, their bodies, entities, and the Frontier and topic tables, in the one machine-canonical DB
+Atoms, their bodies, entities, and the tables every ingest shares, in the one machine-canonical DB
 (`~/.opyt/opyt.db`, honoring `$OPYT_HOME`).
 
 An atom is a thin routing card: a pointer to a live source (`source_url`), its stored snapshot
@@ -68,12 +68,14 @@ CREATE TABLE IF NOT EXISTS atoms (
                                        -- readers must allow-list the modes they want, never
                                        -- deny-list, and a new mode is excluded by default instead
                                        -- of by remembering.
-                                       -- The frontier mode (written only by Frontier stage 3, see
-                                       -- pipeline/frontier/admit.py) records how an atom was
-                                       -- found, never whether a human blessed it: a machine find
-                                       -- tagged 'user-saved' would read as something the user
-                                       -- chose. Approval lives in frontier_candidates.status,
-                                       -- never here. It is excluded from HUMAN_ATTESTED below.
+                                       -- The frontier mode (written by the topics' admission until
+                                       -- it was retired on 2026-12-06; older stores still hold
+                                       -- such atoms) records how an atom was found, never
+                                       -- whether a human blessed it: a machine find tagged
+                                       -- 'user-saved' would read as something the user chose.
+                                       -- It is excluded from HUMAN_ATTESTED below, and since
+                                       -- 2026-12-07 no read but `open` reaches such an atom:
+                                       -- search and count refuse the mode.
   version        INTEGER NOT NULL DEFAULT 1,
   ingested_at    TEXT NOT NULL DEFAULT (datetime('now')),  -- last observed at, not first. See below.
   -- When this atom first arrived. Written on INSERT, never on UPDATE — that is the entire point of
@@ -81,21 +83,17 @@ CREATE TABLE IF NOT EXISTS atoms (
   -- every re-observation, so a re-scraped 2026-01 save reports today as its arrival date. The two
   -- columns are equal until the first re-observation and diverge permanently after it.
   -- The clock rule this serves: membership uses no clock · render order uses `when_ts` (when the
-  -- source published) · SELECTION uses `first_seen`, never `ingested_at`. Any reader that picks
-  -- atoms by when they arrived — `latest` (pipeline/arrivals/window.py) and search's `since` —
-  -- keys on this column.
+  -- source published) · SELECTION by arrival uses `first_seen`, never `ingested_at`. No reader
+  -- selects by arrival since the served feed was deleted on 2026-12-06; search's "what is new" (a
+  -- date range with no query) picks by `when_ts`, so an Oracle's back catalogue arriving today is
+  -- not new.
   -- Deliberately absent from `_ATOM_UPDATABLE`, and `upsert_atom`'s SET clause is built from
   -- that tuple. Adding it there would re-create the exact bug this column exists to fix, and it
   -- would look like a consistency cleanup when someone did it.
   first_seen     TEXT DEFAULT (datetime('now')),
-  -- When a machine-lane atom was promoted to a human-attested mode by a human-initiated ingest
-  -- touching it again (`ingest_common.promote_atom`). NULL for everything else, which is almost
-  -- every row. It exists because `first_seen` cannot answer "when did a person show they cared":
-  -- a frontier atom's `first_seen` is the date the crawler found it, months before the human
-  -- deposit that promoted it, so a reader keyed on `first_seen` alone would treat a brand-new
-  -- engagement as old material. `latest` and search's `since` read
-  -- `COALESCE(promoted_at, first_seen)`. `first_seen` itself is untouched by promotion — the
-  -- arrival date is still the arrival date.
+  -- Unwritten since 2026-12-07. It was when a topic find was promoted to a human-attested mode
+  -- by a hand save, read by the served feed alone; both were deleted (2026-12-06, 2026-12-07).
+  -- Older stores keep the values they had.
   promoted_at    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_atoms_source_type ON atoms(source_type);
@@ -126,6 +124,15 @@ CREATE TABLE IF NOT EXISTS entities (
 );
 CREATE INDEX IF NOT EXISTS idx_entities_canonical ON entities(canonical_id);
 
+-- Whether Substack serves each `blog:` entity's host, asked once per host (`substack_hosts.py`).
+-- Only an answer is stored: a host that did not answer has no row and is asked again.
+CREATE TABLE IF NOT EXISTS substack_hosts (
+  host       TEXT PRIMARY KEY,             -- as the `blog:{host}` id spells it
+  substack   INTEGER NOT NULL,             -- 1: Substack serves it; 0: it answered as something else
+  subdomain  TEXT,                         -- the publication's `{subdomain}.substack.com`, when known
+  probed_at  TEXT NOT NULL
+);
+
 -- Stage-4 output: the user's CONFIRMED Oracles, keyed on the CANONICAL entity (so a
 -- cross-platform person is one oracle, not one-per-platform). Stage 5 reads this table
 -- to know which footprints to expand.
@@ -140,6 +147,27 @@ CREATE TABLE IF NOT EXISTS oracles (
   paused       INTEGER NOT NULL DEFAULT 0  -- reserved — inert v1
 );
 
+-- Two Oracles the user said are one person (`oracle(action='merge')`): their word, which every
+-- resolve honours. Links alone never make two confirmed Oracles one (pipeline/kb/resolve.py).
+-- `a` < `b`, each the canonical_id it had when the user merged them.
+CREATE TABLE IF NOT EXISTS oracle_merges (
+  a         TEXT NOT NULL,
+  b         TEXT NOT NULL,
+  merged_at TEXT DEFAULT (datetime('now')),
+  PRIMARY KEY (a, b)
+);
+
+-- Two confirmed Oracles the stored links would join, held apart because both are Oracles: an
+-- inference, rewritten whole by every resolve. `a` < `b` are roster ids; `url` is the link that
+-- would join them and `via` the entity that claims it (NULL when both sides are that address).
+CREATE TABLE IF NOT EXISTS oracle_lookalikes (
+  a   TEXT NOT NULL,
+  b   TEXT NOT NULL,
+  url TEXT NOT NULL,
+  via TEXT,
+  PRIMARY KEY (a, b)
+);
+
 -- Every source discovery found for an Oracle, and what became of it. Separate from `oracle_sources`: that table
 -- records the pulls of sources already enabled; this one records each finding and the decision
 -- on it, so a dismissed source is never found again.
@@ -149,11 +177,12 @@ CREATE TABLE IF NOT EXISTS oracle_review_items (
   source_type  TEXT NOT NULL,                  -- x | substack | blog | github | orcid | …
   source_url   TEXT NOT NULL,
   source_key   TEXT NOT NULL,                  -- platform-aware canonical identity, for dedup
-  kind         TEXT NOT NULL DEFAULT 'source', -- source | also (a project or org: shown, never pulled)
+  kind         TEXT NOT NULL DEFAULT 'source', -- source | site (a website of their writing) | also (a project or org)
   reasons      TEXT NOT NULL DEFAULT '[]',     -- JSON: at most two plain phrases, for the user
   status       TEXT NOT NULL DEFAULT 'pending', -- added | dismissed (older stores: pending, unread); `also` rows are added
   created_at   TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  answer       TEXT,                           -- site | also: NULL not answered | yes (pull it) | no (keep it a link)
   UNIQUE(canonical_id, source_type, source_key)
 );
 
@@ -227,136 +256,10 @@ CREATE INDEX IF NOT EXISTS idx_curation_signals_entity ON curation_signals(entit
 -- write-only rows.
 
 
--- The standing queries the crawler searches: topics' watches, one row per spelling. Not atoms: a
--- query is what to
--- look for, and what it finds reaches `atoms` only through stage 3's admission.
---
--- Identity is `normalized`, not `text`. A query asked again must land on the same row: stage 2's
--- per-pair watermark keys on `query_id`, so a query that spawned a twin would reset its own
--- watermark and re-pull the same window forever. Hashing the normalized form (not slug-truncating
--- the display form) is what keeps that identity stable: slugs collide once two queries share a
--- prefix, hashes do not.
---
--- Which topic owns a query is `topic_watches`; a query runs while an active topic owns it.
-CREATE TABLE IF NOT EXISTS frontier_queries (
-  query_id       TEXT PRIMARY KEY,       -- sha256(normalized)[:16]
-  text           TEXT NOT NULL,          -- display form, as first asked
-  normalized     TEXT NOT NULL UNIQUE,   -- lowercase + whitespace-collapsed = the identity
-  target_sources TEXT,                   -- JSON array of adapter slugs
-  created_at     TEXT NOT NULL
-);
-
--- A watch's context words, per standing query: what narrows an ambiguous name on X ("Chai-2" +
--- antibody). Only the X source reads them. Its own table rather than a `frontier_queries` column,
--- so a store made before it needs no re-onboard.
-CREATE TABLE IF NOT EXISTS watch_context (
-  query_id TEXT PRIMARY KEY,
-  words    TEXT NOT NULL DEFAULT '[]'      -- JSON array of words or short phrases
-);
-
--- ── Frontier stage 2 (EXECUTE) ────────────────────────────────────────────────
--- The watermark: how far each (query, source) pair has been searched. This is the table that makes
--- query identity load-bearing: a `query_id` that churned would orphan every row here, so the loop
--- would re-pull all of history on every pass and never know it.
---
--- A failed pull must not advance `last_pulled_at`. Stamping on error buys a full TTL of silence on
--- that pair for one bad night — the `record_pull(stamp=False)` lesson from the Oracle rail.
-CREATE TABLE IF NOT EXISTS frontier_query_sources (
-  query_id       TEXT NOT NULL,
-  source         TEXT NOT NULL,
-  last_pulled_at TEXT,                 -- NULL = never pulled → infinitely stale
-  last_status    TEXT,                 -- ok | empty | error | no_adapter |
-                                       -- window_refused (frontier.cadence.window_ok said no)
-  -- When the pair was last tried, whatever came of it. A pair tried since its last pull waits an
-  -- hour, and the tries of the last hour that sent a request are the searches' hourly allowance
-  -- (frontier.cadence, frontier.allowance).
-  tried_at       TEXT,
-  PRIMARY KEY (query_id, source)
-);
-
--- The staging store, not `atoms`: a bad query costs rows here, and only stage 3 (ADMIT,
--- fail-closed) puts anything in the store, and only what the host's check kept. Stage 2 writes
--- 'new'; the host's check writes 'kept' or 'passed'; stage 3 writes the rest
--- (pipeline/frontier/candidates.py has the table).
---
--- `candidate_id` is a real external id ('arxiv:2501.12345', 'repo:owner/name'), never a derived
--- filename. The `pipeline/artifacts/` adapters decide "already got this?" by checking whether a
--- vault markdown file exists, and the vault is scheduled for deletion — this rail keys on an id
--- that outlives it.
-CREATE TABLE IF NOT EXISTS frontier_candidates (
-  candidate_id  TEXT PRIMARY KEY,
-  source        TEXT NOT NULL,
-  -- `source` is the FINDER, `kind` is the ATOM KIND, and they are two columns because they answer
-  -- two unrelated questions. `source` says whose result this is; stage 3 dispatches on `kind`
-  -- (which minter materializes it?). The two coincided exactly while
-  -- arxiv and github were the only adapters — `arxiv` naming both a finder and a minter is a
-  -- coincidence of that pair, not a fact about the rail, and a second paper source ends it.
-  kind          TEXT,                  -- 'paper' | 'repo' | 'x' | 'substack'
-  title         TEXT,
-  url           TEXT,
-  published     TEXT,                  -- the artifact's own date (ISO), for windowing + display
-  summary       TEXT,
-  payload       TEXT,                  -- JSON, adapter-specific
-  status        TEXT NOT NULL DEFAULT 'new',   -- new | kept | passed | materialized | rejected
-  first_seen_at TEXT NOT NULL,
-  last_seen_at  TEXT NOT NULL,
-  -- ── Stage 3 (ADMIT) bookkeeping ──
-  -- `attempts` counts failed attempts only. A success never touches it, so `attempts > 0` reads
-  -- as "this candidate has fought us N times" rather than "it was looked at N times", and the
-  -- cap in frontier/admitting.py means what it says.
-  --
-  -- Why a reason slug and not a traceback. The retryable-vs-terminal rule is an open question
-  -- that cannot be closed without a real failure distribution (the rail has never run). These
-  -- three columns are that measurement: a candidate that hits the attempt cap is a row saying
-  -- "the rule is wrong for me, and here is why". A traceback would be unaggregatable, would
-  -- change wording between library versions, and would put arbitrary upstream text in the store.
-  attempts        INTEGER NOT NULL DEFAULT 0,
-  last_error      TEXT,                -- short stable slug — see frontier/admit.py
-  last_attempt_at TEXT,
-  -- The atom this candidate became, written when admission settles it `materialized`. It is how
-  -- `latest` says which watch found an atom. `forget` sets it NULL and keeps the row, whose
-  -- `materialized` status is what stops the candidate being admitted again.
-  atom_id         TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_frontier_candidates_status ON frontier_candidates(status);
-
--- Which standing queries surfaced a candidate. A separate table rather than a `query_id` column,
--- because one artifact is often found by several queries, and `latest` names every watch that
--- found an atom.
-CREATE TABLE IF NOT EXISTS frontier_candidate_queries (
-  candidate_id TEXT NOT NULL,
-  query_id     TEXT NOT NULL,
-  found_at     TEXT NOT NULL,
-  PRIMARY KEY (candidate_id, query_id)
-);
-CREATE INDEX IF NOT EXISTS idx_fcq_query ON frontier_candidate_queries(query_id);
-
--- ── Topics ────────────────────────────────────────────────────────────────────
--- A subject the user follows: its name, the words and people that pick out the user's own people's
--- posts on it, and its watches. Opyt runs no model for it: the host checks what `latest` hands over.
-CREATE TABLE IF NOT EXISTS user_topics (
-  topic_id   TEXT PRIMARY KEY,
-  name       TEXT NOT NULL,                     -- the subject in the user's words
-  words      TEXT NOT NULL DEFAULT '[]',        -- JSON array of phrases
-  people     TEXT NOT NULL DEFAULT '[]',        -- JSON array of {name, who_ids}
-  status     TEXT NOT NULL DEFAULT 'active',    -- active | dropped
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
--- Which topic owns which standing query, under the name of the watch it spells.
-CREATE TABLE IF NOT EXISTS topic_watches (
-  topic_id TEXT NOT NULL,
-  query_id TEXT NOT NULL,
-  name     TEXT NOT NULL,
-  added_at TEXT NOT NULL,
-  PRIMARY KEY (topic_id, query_id)
-);
-CREATE INDEX IF NOT EXISTS idx_topic_watches_query ON topic_watches(query_id);
--- When the user last looked at what arrived (`latest`). One row.
-CREATE TABLE IF NOT EXISTS arrivals_seen (
-  id      INTEGER PRIMARY KEY CHECK (id = 1),
-  seen_at TEXT NOT NULL
-);
+-- Retired 2026-12-06 with `watch` and `latest`, and never created again: frontier_queries,
+-- watch_context, frontier_query_sources, frontier_candidates, frontier_candidate_queries,
+-- user_topics, topic_watches and arrivals_seen. A store made before then still holds them, unread
+-- and kept, since deleting a user's data cannot be undone. Never reuse one of these names.
 """
 
 # The `entry_mode` values that mean a human put this here. An allow-list: a new mode is excluded
@@ -383,9 +286,17 @@ _ATOM_UPDATABLE = tuple(c for c in _ATOM_COLS if c != "atom_id")
 CONFIRMABLE_SIGNALS: tuple[str, ...] = ("follow", "list", "like", "subscribe")
 
 
+# Columns added to a table after it shipped: `_DDL` holds them for a new store, and these add them
+# to one made before.
+_ADDED_COLUMNS = (("oracle_review_items", "answer", "TEXT"),)
+
+
 def init_kb_schema(conn: sqlite3.Connection) -> None:
     """Idempotent DDL. Safe on every connect (CREATE ... IF NOT EXISTS)."""
     conn.executescript(_DDL + BODIES_INDEX_DDL)
+    for table, column, kind in _ADDED_COLUMNS:
+        if column not in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
     conn.commit()
 
 

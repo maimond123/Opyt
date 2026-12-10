@@ -89,7 +89,7 @@ def apply(copy_path: Path | str, delta_path: Path | str, *,
     digest; `TooLarge` when the patched copy's rows would exceed `max_bytes`. Either way the copy
     is as it was."""
     if not Path(copy_path).exists():
-        raise Stale("the service holds no copy of this knowledge base to patch")
+        raise Stale("the service holds no copy of this library to patch")
     conn = sqlite3.connect(str(copy_path), isolation_level=None, timeout=_WRITE_WAIT_S)
     try:
         conn.execute(f"PRAGMA cache_size=-{_CACHE_KIB}")
@@ -143,8 +143,8 @@ def _patch(conn, base: str, digest: str, max_bytes: int | None) -> dict:
         raise Stale("the patched copy did not come out as the owner's export")
     if max_bytes is not None and _row_bytes(conn) > max_bytes:
         raise TooLarge(
-            f"with these changes this knowledge base would be larger than the "
-            f"{max_bytes // 1_000_000} MB this service serves per knowledge base.")
+            f"with these changes this library would be larger than the "
+            f"{max_bytes // 1_000_000} MB this service serves per library.")
     conn.execute(f"UPDATE main.{STAMP} SET digest = ?", (digest,))
     deleted = conn.execute(f"SELECT COUNT(*) FROM delta.{DELETES}").fetchone()[0]
     return {"digest": digest, "written": written, "deleted": deleted}

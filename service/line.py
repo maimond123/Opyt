@@ -89,7 +89,7 @@ async def call(owner: str, tool: str, args: dict, *, wait_s: float = 25.0,
     one, and this answers `waiting` at once. A call that ends after its asker stopped waiting is
     handed to the next answer instead (`untold`).
 
-    `later=False` is for a call with nothing to do once its asker has gone (a list, a preview):
+    `later=False` is for a call with nothing to do once its asker has gone (a read, `look`):
     it is not left for a Mac that is not on the line, and it is withdrawn when none took it
     within the wait."""
     now = time.time()
@@ -133,14 +133,15 @@ def untold(owner: str) -> list[dict]:
     return [_shown(r) for r in mine]
 
 
-def recent(owner: str, limit: int = 10) -> list[dict]:
-    """`owner`'s latest calls, newest first, each as `{tool, args, state, answer, asked}`. Marks
-    nothing told."""
+def recent(owner: str, tools: tuple[str, ...], limit: int = 10) -> list[dict]:
+    """`owner`'s latest calls of `tools`, newest first, each as `{tool, args, state, answer,
+    asked}`. Marks nothing told."""
     conn = db.connect()
     try:
         rows = conn.execute(
             "SELECT tool, args, state, answer, asked FROM line_calls WHERE owner = ? "
-            "ORDER BY asked DESC, id LIMIT ?", (owner, limit)).fetchall()
+            f"AND tool IN ({', '.join('?' * len(tools))}) ORDER BY asked DESC, id LIMIT ?",
+            (owner, *tools, limit)).fetchall()
     finally:
         conn.close()
     return [{**_shown(r), "asked": r["asked"]} for r in rows]
@@ -160,6 +161,17 @@ def held(owner: str) -> bool:
     finally:
         conn.close()
     return running is not None or is_held(row["seen"] if row is not None else None, now)
+
+
+def last_seen(owner: str) -> float | None:
+    """When `owner`'s Mac last asked for a call, in unix seconds, or None if it never has: what a
+    change left for it says of when it was last on."""
+    conn = db.connect()
+    try:
+        row = conn.execute("SELECT seen FROM line_seen WHERE owner = ?", (owner,)).fetchone()
+    finally:
+        conn.close()
+    return row["seen"] if row is not None else None
 
 
 # ── the Mac's end ────────────────────────────────────────────────────────────────

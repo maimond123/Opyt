@@ -1,7 +1,7 @@
 """
 pipeline/oracles/discovery/probes.py — one probe per profile page: the profile and the accounts it
 declares. The root is one of them; the links stage reads every other profile of theirs too (X,
-Substack, GitHub, ORCID). Each reads the network and returns what it found as
+Substack, ORCID). Each reads the network and returns what it found as
 sources; none writes. No probe guesses an account from a handle.
 """
 
@@ -18,7 +18,6 @@ from pipeline.oracles.discovery import backlink
 from pipeline.oracles.discovery import shaping
 from pipeline.platforms import identity_tokens
 from pipeline.platforms import sessions
-from pipeline.platforms.github import api as github_api
 from pipeline.platforms.papers import openalex
 from pipeline.platforms.url_canon import canonical_identity
 from pipeline.platforms.x import profile as x_profile
@@ -146,36 +145,6 @@ def probe_substack_profile(seed: str) -> tuple[dict, list, list]:
 
     log(f"    Substack profile: {len(identity_targets)} declared links for {handle}")
     return profile_info, sources, identity_targets
-
-
-def probe_github_profile(owner: str) -> tuple[dict, list, list]:
-    """A GitHub account's profile: its name, and the accounts it declares as theirs, its X and
-    its website (`blog`), as `backlink` reads them. Never a root: read beside the root at the
-    links stage. The same shape as the other probes, and empty when it could not be read, a rate
-    limit included, so the stage retries instead of losing what it declares.
-
-    An organization's account declares nothing as theirs: its X and site are the organization's,
-    their employer's, never pulled as their writing (live: Gajesh's github:Layr-Labs names
-    Eigen Labs' X and site)."""
-    log(f"  [probe] GitHub profile for {owner}")
-    try:
-        user = github_api.fetch_user(owner)          # None: no such account, or a failed read
-    except github_api.GitHubRateLimited as e:
-        log(f"    [error] GitHub profile probe: {e}")
-        return {}, [], []
-    if not user:
-        return {}, [], []
-    login = user.get("login") or owner
-    root_url = f"https://github.com/{login}"
-    declared = [] if user.get("type") == "Organization" else [
-        shaping.normalize_url(u)
-        for u in backlink.facts_from_github_user(canonical_identity(root_url), user).declared]
-    profile_info = {"display_name": user.get("name") or login, "bio": user.get("bio") or "",
-                    "website": (user.get("blog") or "").strip(), "root_url": root_url}
-    sources = [shaping.DiscoveredSource(source_type="github", url=root_url)]
-    sources += [shaping.DiscoveredSource(source_type=shaping.classify_url(u) or "blog", url=u)
-                for u in declared]
-    return profile_info, sources, [(canonical_identity(u), False) for u in declared]
 
 
 # Blog links to known account platforms remain ownership declarations.

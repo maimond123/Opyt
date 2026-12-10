@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 import time
 import xml.etree.ElementTree as ET
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit
 
 import feedparser
 import requests
@@ -45,6 +45,38 @@ _BROWSER_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.3
 
 # ── Sitemap discovery ────────────────────────────────────────────────────────
 
+# A CMS names its child sitemaps by type. WordPress core, Yoast and Ghost file pages that are not
+# posts under names like `wp-sitemap-taxonomies-companies-1.xml`, `page-sitemap.xml` and
+# `sitemap-pages.xml`, and those children are not read. When the index names a posts child, only
+# the posts children are read: mdm.co's custom `darkpoolapps-sitemap.xml` and `rrank-sitemap.xml`
+# list 5,800 pages of a paid app-ranking tool beside 1,319 posts.
+# Child-sitemap name parts that file pages which are not posts. "post", "image" and custom post
+# types (podcast, announcement) are posts or hold them; custom taxonomies are caught by
+# WordPress core's "taxonomies" part, not by name.
+_NONPOST_TYPES = frozenset({
+    "page", "pages", "tag", "tags", "post_tag", "category", "categories", "taxonomy",
+    "taxonomies", "author", "authors", "user", "users", "attachment", "attachments",
+})
+# The child sitemaps a CMS names for its posts: Yoast, WordPress core, Ghost.
+_POSTS_CHILD = re.compile(r"^(post-sitemap\d*\.xml|wp-sitemap-posts-post-\d+\.xml|sitemap-posts\.xml)$")
+
+
+def filed_as_nonpost(sitemap_url: str) -> bool:
+    """True when a child sitemap's name files its pages under a non-post type."""
+    name = urlsplit(sitemap_url).path.rsplit("/", 1)[-1].lower()
+    return bool(set(re.split(r"[-_.]", name)) & _NONPOST_TYPES) or "post_tag" in name
+
+
+def children_to_read(children: list[str]) -> tuple[list[str], bool]:
+    """A sitemap index's children → the ones the walk reads, and whether the CMS named its posts.
+    A named posts child is the CMS saying which pages are posts, as a feed would."""
+    posts = [c for c in children if _POSTS_CHILD.match(urlsplit(c).path.rsplit("/", 1)[-1].lower())]
+    if posts:
+        return posts, True
+    return [c for c in children if not filed_as_nonpost(c)], False
+
+
+
 def _sitemap_entries(root: ET.Element, sitemap_url: str) -> list[dict]:
     """The {url, lastmod} entries of one parsed `<urlset>`. A relative `<loc>` (e.g. guzey.com's
     "/balls/") resolves against the sitemap URL, else the fetch dies with MissingSchema and the
@@ -64,7 +96,8 @@ def _sitemap_entries(root: ET.Element, sitemap_url: str) -> list[dict]:
 def fetch_sitemap_urls(blog_url: str) -> list[dict]:
     """Discover all blog post URLs from sitemap.xml.
 
-    Returns list of {url, lastmod} dicts.
+    Returns list of {url, lastmod} dicts; an entry read from a sitemap index also carries `typed`,
+    whether the CMS named its posts children (`children_to_read`).
     Handles sitemap index files (nested sitemaps).
     """
     base = blog_url.rstrip("/")
@@ -91,14 +124,16 @@ def fetch_sitemap_urls(blog_url: str) -> list[dict]:
 
             # Check if this is a sitemap index (links to other sitemaps)
             if root.tag.endswith("sitemapindex"):
-                for sitemap in root.findall(".//sm:sitemap/sm:loc", SM_NS):
-                    child_url = sitemap.text.strip()
+                children, typed = children_to_read(
+                    [urljoin(sitemap_url, loc.text.strip())
+                     for loc in root.findall(".//sm:sitemap/sm:loc", SM_NS) if loc.text])
+                for child_url in children:
                     try:
                         child_resp = host_request(requests.get, child_url, timeout=15,
                                                   headers={"User-Agent": _SITEMAP_UA})
                         if child_resp.status_code == 200:
-                            urls.extend(_sitemap_entries(ET.fromstring(child_resp.text),
-                                                         child_url))
+                            urls.extend({**e, "typed": typed} for e in _sitemap_entries(
+                                ET.fromstring(child_resp.text), child_url))
                         time.sleep(0.5)
                     except Exception:
                         continue
@@ -168,41 +203,9 @@ def fetch_sitemap_urls(blog_url: str) -> list[dict]:
     return filtered
 
 
-# ── Link harvesting (hub crawl) ──────────────────────────────────────────────
+# ── Hub pages ────────────────────────────────────────────────────────────────
 
-# Index pages to probe beyond the homepage — the common "list of posts" landing paths. A hub is
-# any of these that returns 200; its links are candidate posts (the union layer subtracts the hub
-# pages themselves so /blog is never mistaken for an article).
+# Index pages the blog walk reads beyond the homepage — the common "list of posts" landing paths.
+# A hub is any of these that returns 200; its links are candidate posts (`link_discovery`
+# subtracts the hub pages themselves so /blog is never mistaken for an article).
 HUB_INDEX_PATHS = ("/archive", "/blog", "/posts", "/writing", "/articles", "/essays", "/notes")
-
-
-def harvest_links_from(pages: list[str]) -> list[dict]:
-    """Fetch each URL in ``pages`` and harvest every ``<a href>`` + anchor off it, tagged with
-    ``via`` = the page it was found on. De-duped on url across all pages (first page wins). Keeps
-    all domains; the discovery layer decides what to attribute. A page that won't fetch is
-    skipped; never raises."""
-    seen: set[str] = set()
-    out: list[dict] = []
-    for page in pages:
-        try:
-            resp = host_request(requests.get, page, timeout=15,
-                                headers={"User-Agent": _BROWSER_UA})
-            if resp.status_code != 200 or not resp.text:
-                continue
-            for link in extract_links(resp.text, page):
-                if link["url"] in seen:
-                    continue
-                seen.add(link["url"])
-                out.append({**link, "via": page})
-        except Exception:
-            continue
-    return out
-
-
-def harvest_hub_links(base: str) -> list[dict]:
-    """``harvest_links_from`` over the homepage and each ``HUB_INDEX_PATHS`` page, to catch posts
-    featured on a hub but absent from the sitemap (homepage wins as provenance)."""
-    base = (base or "").rstrip("/")
-    if not base:
-        return []
-    return harvest_links_from([base] + [f"{base}{p}" for p in HUB_INDEX_PATHS])

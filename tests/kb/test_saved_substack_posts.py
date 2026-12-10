@@ -241,18 +241,20 @@ def test_saved_post_images_survive_extraction():
     assert md.count("![") == 1 and IMG in md
 
 
-def test_saved_post_image_becomes_searchable_body_text(conn, transport, monkeypatch):
-    """The description must be inside the hashed + indexed body, or it never reaches the index
-    — same ordering as both footprint adapters."""
-    from pipeline import chart_read
-    monkeypatch.setattr(chart_read, "read_image",
-                        lambda url, context="": chart_read.MediaRead(
-                            "a bar chart of quarterly revenue", "chart"))
+def test_saved_post_keeps_its_image_and_a_stored_chart_read_is_searchable(conn, transport):
+    """The image is saved by URL for the viewer. A chart read stored before image reading was
+    removed is spliced into the hashed + indexed body, as it was when the post was first saved."""
+    import json
+
+    from opyt_core.paths import opyt_home
+    (opyt_home() / "image_descriptions.json").write_text(json.dumps(
+        {IMG: {"text": "a bar chart of quarterly revenue", "kind": "chart"}}))
     transport.body = IMG_BODY
     offer(conn, rec())
 
     assert run(conn).status == "saved"
-    assert "*Image:* a bar chart of quarterly revenue" in schema.read_body(conn, "substack:99")
+    body = schema.read_body(conn, "substack:99")
+    assert IMG in body and "*Image:* a bar chart of quarterly revenue" in body
     assert conn.execute("SELECT count(*) FROM bodies_fts WHERE bodies_fts MATCH 'quarterly'"
                         ).fetchone()[0] == 1
 

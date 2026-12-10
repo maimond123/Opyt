@@ -15,7 +15,8 @@ import pipeline.platforms.x.rate as x_rate
 from pipeline.platforms import sessions
 
 from . import derive, link_cards, schema
-from .ingest_common import (BASIS_OBSERVED, BODY_COMPLETE, body_fields, promote_atom,
+from .image_reads import attach_cached, load_image_cache
+from .ingest_common import (BASIS_OBSERVED, BODY_COMPLETE, body_fields,
                             changed_hash, store_atom)
 from .owed_links import referenced_post_links, saved_post_links
 
@@ -141,27 +142,74 @@ def _fetch_one_tweet(tid: str) -> tuple[dict | None, list | None]:
     return tweet, chain or None
 
 
-def x_atom_from_url(conn: sqlite3.Connection, url: str, *,
-                    entry_mode: str = "user-saved", seen: dict | None = None,
+def read_post(tid: str, *, source: str, footer_label: str,
+              prepare=None) -> tuple[dict, list | None, str] | None:
+    """One post read now and rendered: the post, any post it quotes and its author's thread, as
+    `(post, thread, markdown)`; None when the read is incomplete (`_fetch_one_tweet`).
+
+    The one way a post is read: a save (`x_atom_from_url`) and `open` of a post the library does
+    not hold (`open_unstored`) both come here. `prepare(post, thread)` runs between the read and
+    the render: the save attaches the stored photo reads and link cards there. `open` passes
+    none."""
+    from pipeline.ingestion.x_render import tweet_to_markdown
+
+    norm, chain = _fetch_one_tweet(tid)
+    if not norm:
+        return None
+    if prepare is not None:
+        prepare(norm, chain)
+    md = tweet_to_markdown(norm, article=norm.get("article"), thread_tweets=chain, source=source,
+                           footer_label=footer_label)
+    return norm, chain, md
+
+
+# What `open` of an X post says on an install with no X session, which a live read needs.
+NOT_CONNECTED = ("X is not connected on this computer, so a post the library does not hold "
+                 "cannot be read. The user connects X in Opyt to read posts from X.")
+
+
+def open_unstored(ref: str, tid: str) -> dict:
+    """`open()` of an X post the library does not hold, read now: the post, any post it quotes
+    and its author's thread, nothing stored. An error when there is no X session, or the post
+    could not be read (deleted, protected, or the read failed)."""
+    from pipeline.ingestion.x_render import parse_twitter_date
+    from pipeline.platforms.x import local as x_local
+
+    if not x_local.has_session():
+        return {"atom_id": ref, "error": NOT_CONNECTED}
+    got = read_post(tid, source="x-read", footer_label="Read live, not saved")
+    if got is None:
+        return {"atom_id": ref, "error": "This post could not be read from X now: it may be "
+                                         "deleted or protected, or X did not answer."}
+    norm, chain, md = got
+    author = norm.get("author") or {}
+    posted = parse_twitter_date(norm.get("createdAt") or "")
+    # An `open` answer, not an atom: its body state sits beside `raw`, as on every open.
+    extras = {"like_count": norm.get("likeCount", 0), "is_thread": bool(chain),
+              "posts": len(chain) if chain else 1}
+    return {"atom_id": ref, "stored": False, "source_type": "x", "what_kind": "opinion",
+            "source_url": norm.get("url"), "when_ts": posted.isoformat() if posted else None,
+            "description": f"{author.get('name', '')} (@{author.get('userName', '')})",
+            "raw": md, "raw_available": True,
+            **body_fields(BODY_COMPLETE, BASIS_OBSERVED), "payload": extras}
+
+
+def x_atom_from_url(conn: sqlite3.Connection, url: str, *, seen: dict | None = None,
                     img_cache: dict | None = None,
                     on_written=None) -> tuple[str, str | None]:
-    """Fetch one X post by URL → an opinion atom; the adapter Hopper routes a status link to, and
-    what admits a post a topic's watch found (`entry_mode="frontier"`).
-    Returns `(status, atom_id)`: "present" | "saved" | "failed"; `atom_id` is set for the first two.
+    """Fetch one X post by URL → a `user-saved` opinion atom; the adapter Hopper routes a status
+    link to. Returns `(status, atom_id)`: "present" | "saved" | "failed"; `atom_id` is set for the
+    first two.
 
     Keys on `x:{tweet_id}`, the bookmark walk's id, so a post saved both ways is one atom. Writes
-    the author entity; a post the user saved also writes a `save` signal like a bookmark and owes
-    its links like one, while a post a watch found is a stranger's, so it signals nothing and owes
-    only its papers, like a post an Oracle linked. It never creates an Oracle.
+    the author entity and a `save` signal like a bookmark, and owes its links like one. It never
+    creates an Oracle.
 
     A failed fetch or a missing tweet skips with no writes. Never raises."""
     from pipeline.ingestion.utils import log
-    from pipeline.ingestion.x_render import tweet_to_markdown
-    from pipeline.image_cache import load_image_cache, save_image_cache
     from opyt_core.paths import opyt_home
 
     from . import link_router
-    from .vision import enrich_tweet_media
 
     tid = link_router.parse_tweet_id(url or "")
     if not tid:
@@ -169,48 +217,34 @@ def x_atom_from_url(conn: sqlite3.Connection, url: str, *,
     atom_id = f"x:{tid}"
     if seen is None:
         seen = schema.load_hashes(conn, "x")
-    if atom_id in seen:      # already have it → no fetch, no thread call, no VLM
-        # A hand deposit of a post the frontier already crawled is attestation: promote it.
-        promote_atom(conn, atom_id, entry_mode)
+    if atom_id in seen:      # already have it → no fetch, no thread call
         return "present", atom_id
-    saved = entry_mode == "user-saved"
 
     try:
-        home = opyt_home()
-        own_cache = img_cache is None
-        cache = load_image_cache(home) if own_cache else img_cache
-        norm, chain = _fetch_one_tweet(tid)
-        if not norm:
-            return "failed", None
+        cache = load_image_cache(opyt_home()) if img_cache is None else img_cache
 
-        # Read every image, matching the bookmark path — a chart in a post you
-        # saved by hand is exactly the image worth reading.
-        made = enrich_tweet_media(norm, cache)
-        cards = link_cards.load(conn)
-        for t in [norm, *(chain or [])]:
-            link_cards.attach(t, cards)
-        md = tweet_to_markdown(norm, article=norm.get("article"), thread_tweets=chain,
-                               source="x-bookmark" if saved else "x-watch",
-                               footer_label="Bookmarked" if saved else "Found by a watch")
+        def prepare(norm: dict, chain: list | None) -> None:
+            attach_cached(norm, cache)             # the stored photo reads, as every X render
+            cards = link_cards.load(conn)
+            for t in [norm, *(chain or [])]:
+                link_cards.attach(t, cards)
+
+        got = read_post(tid, source="x-bookmark", footer_label="Bookmarked", prepare=prepare)
+        if got is None:
+            return "failed", None
+        norm, chain, md = got
         raw_hash = changed_hash(atom_id, md, seen)
         if raw_hash is None:                       # unchanged snapshot → nothing to rewrite
-            promote_atom(conn, atom_id, entry_mode)
             return "present", atom_id
 
         meta = derive.derive_x(norm)
-        atom = {**build_x_atom(norm, atom_id, raw_hash=raw_hash, meta=meta,
-                               thread_tweets=chain), "entry_mode": entry_mode}
-        if not saved:                             # nobody chose it: only its papers are owed
-            atom["payload"]["links_owed"] = referenced_post_links(norm, atom_id)
+        atom = build_x_atom(norm, atom_id, raw_hash=raw_hash, meta=meta, thread_tweets=chain)
         schema.upsert_entity(conn, meta["who_id"], name=meta.get("who_name"),
                              identity_links=[meta["who_site"]] if meta.get("who_site") else None,
                              profile={"handle": meta["who_handle"]} if meta.get("who_handle") else None)
-        if saved:                                 # a stranger a watch found is no curation signal
-            schema.ensure_signal(conn, meta["who_id"], "save", "x")
+        schema.ensure_signal(conn, meta["who_id"], "save", "x")
         store_atom(conn, atom, md, on_written=on_written and partial(on_written, atom_id))
         seen[atom_id] = raw_hash
-        if made and own_cache:
-            save_image_cache(home, cache)        # persist VLM descriptions for the next run
         return "saved", atom_id
     except Exception as e:                       # fail-safe: a bad post never raises out
         log(f"[hopper] x post ingest failed for {url}: {e}")
@@ -221,16 +255,14 @@ def render_referenced_post(norm: dict, img_cache: dict) -> str | None:
     """A post an Oracle linked to → its markdown, or None when it cannot be rendered whole. Touches
     no `conn`, so the X footprint runs it on a pool thread beside the walk.
 
-    Images go through the Oracle-post cascade, not the bookmark read-everything. No thread
-    context: the body is written from the post alone. An X Article teaser (no body) renders None."""
+    Photos carry their stored reads. No thread context: the body is written from the post alone.
+    An X Article teaser (no body) renders None."""
     from pipeline.ingestion.x_render import _article_shape, tweet_to_markdown
-
-    from .vision import enrich_tweet_media
 
     article = norm.get("article")
     if article and not _article_shape(article)[1]:
         return None
-    enrich_tweet_media(norm, img_cache)
+    attach_cached(norm, img_cache)
     return tweet_to_markdown(norm, article=article, thread_tweets=None,
                              source="x-referenced", footer_label="Referenced")
 

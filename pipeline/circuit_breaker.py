@@ -135,6 +135,13 @@ class CircuitBreaker:
             return 0.0
         return max(0.0, self.cooldown - (time.time() - row[1]))
 
+    def last_failure(self) -> str | None:
+        """What the last failed call recorded, until a success clears it. Read-only."""
+        with closing(_connect(self._db_path)) as conn:
+            row = conn.execute("SELECT last_failure FROM circuit_breaker WHERE service=?",
+                               (self.service,)).fetchone()
+        return row[0] if row else None
+
     # ── outcome recording ─────────────────────────────────────────────────────
 
     def record_success(self) -> None:
@@ -197,7 +204,9 @@ class CircuitBreaker:
         except ignore:
             raise  # expected, not a breaker failure
         except Exception as e:
-            self.record_failure(f"{type(e).__name__}: {e}")
+            # A refusal is kept whole (`Refused.note`), so an open breaker can say why it opened.
+            note = getattr(e, "note", None)
+            self.record_failure(note() if callable(note) else f"{type(e).__name__}: {e}")
             raise
         self.record_success()
         return result

@@ -24,7 +24,10 @@ def _person(conn, eid, *, name=None, links=None):
 def test_confirm_ranked_pick_writes_one_oracle(conn):
     _person(conn, "x:user:1", name="Carol")
     out = admit.confirm(conn, canonical_ids=["x:user:1"])
-    assert out["confirmed"] == [{"canonical_id": "x:user:1", "name": "Carol", "source": "screen"}]
+    assert out["confirmed"] == [{
+        "canonical_id": "x:user:1", "name": "Carol", "source": "screen",
+        "was_already_oracle": False, "was_in_roster": True,
+        "said": "Carol was already in your roster from what you follow, and is now an Oracle."}]
     assert out["total_oracles"] == 1 and roster.on_roster(conn, "x:user:1")
 
 
@@ -100,6 +103,136 @@ def test_resolve_at_confirm_unresolved_handle_is_reported_not_crashed(conn):
     assert out["total_oracles"] == 0
 
 
+# ── what `add_oracle` did, which confirm now does (2026-12-06-one-way-to-add-an-oracle.md) ──
+
+def _no_network(monkeypatch):
+    """Fail the test if anything reaches for X or OpenAlex."""
+    from pipeline.platforms.papers import openalex
+    boom = lambda *a, **k: pytest.fail("a known reference must not reach the network")
+    monkeypatch.setattr(identify, "fetch_x_identity", boom)
+    monkeypatch.setattr(identify, "openalex_root", boom)
+    monkeypatch.setattr(openalex.OpenAlexClient, "sources_by_name", boom)
+
+
+@pytest.mark.parametrize("url", ["https://github.com/karpathy", "https://x.com/karpathy",
+                                 "https://twitter.com/karpathy", "https://youtube.com/@karpathy",
+                                 "https://m.youtube.com/@karpathy", "https://youtu.be/video",
+                                 "https://scholar.google.com/citations?user=abc"])
+def test_an_unsupported_url_is_refused_by_name_and_nothing_is_written(conn, monkeypatch, url):
+    """Keying every non-Substack http… reference on `blog:{host}` would mint
+    `blog:github.com/karpathy` and root discovery on it as a personal site; worst is an X URL, a
+    second, permanently unmergeable copy of someone who already has an `x:user:` identity."""
+    _no_network(monkeypatch)
+    out = admit.confirm(conn, add_handles=[url])
+    assert out["confirmed"] == [] and [r["handle"] for r in out["refused"]] == [url]
+    assert out["refused"][0]["reason"]
+    assert conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == 0
+    assert roster.list_oracles(conn) == []
+
+
+def test_a_refusal_comes_before_the_first_write(conn, monkeypatch, no_venue):
+    """D7: one bad entry in a batch refuses before anything is written, and the good entries
+    are still added after it, whatever their order."""
+    out = admit.confirm(conn, add_handles=["https://simonwillison.net",
+                                           "https://github.com/karpathy"])
+    assert [r["handle"] for r in out["refused"]] == ["https://github.com/karpathy"]
+    assert [c["canonical_id"] for c in out["confirmed"]] == ["blog:simonwillison.net"]
+
+
+def test_an_x_url_is_refused_with_the_shape_that_works(conn):
+    out = admit.confirm(conn, add_handles=["https://x.com/karpathy"])
+    assert "@handle" in out["refused"][0]["reason"]
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_link_to_one_page_is_refused_with_nothing_written(conn, monkeypatch, known):
+    """Ruled 2026-12-06: a blog is filed by its site, so an article would follow the whole site.
+    Refused before any write, on a site the store knows or not, naming both ways out."""
+    if known:
+        schema.upsert_entity(conn, "blog:a16z.com", identity_links=["https://a16z.com"])
+    monkeypatch.setattr(admit.identify, "mint",
+                        lambda *a: pytest.fail("a refused link reached the network"))
+    before = conn.execute("SELECT count(*) FROM entities").fetchone()[0]
+    out = admit.confirm(conn, add_handles=["https://a16z.com/some-article"])
+    reason = out["refused"][0]["reason"]
+    assert "https://a16z.com" in reason and "`hopper`" in reason
+    assert out["confirmed"] == [] and roster.list_oracles(conn) == []
+    assert conn.execute("SELECT count(*) FROM entities").fetchone()[0] == before
+
+
+@pytest.mark.parametrize("ref, page", [
+    ("https://a16z.com/some-article", True),
+    ("https://noahpinion.substack.com/p/the-post", True),
+    ("https://paulgraham.com/greatwork.html", True),
+    ("https://a16z.com/2024/05/notes", True),
+    ("https://a16z.com", False),
+    ("https://a16z.com/", False),
+    ("https://a16z.com/disclosures", False),          # a section the blog walk reads under
+    ("https://simonwillison.net/blog/", False),
+    ("https://orcid.org/0000-0002-1825-0097", False),
+    ("https://openalex.org/A5009290031", False),
+    ("https://x.com/karpathy", False),                # a profile, refused by its own rule
+    ("@karpathy", False),
+])
+def test_one_page_tells_a_page_from_a_site(ref, page):
+    assert (reference.one_page(ref) is not None) == page
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_a_github_id_is_refused_as_a_root(conn, known):
+    """Ruled 2026-12-05: no Oracle starts from GitHub, by URL or by an entity id the store knows
+    (its repos mint `github:{owner}`)."""
+    if known:
+        schema.upsert_entity(conn, "github:karpathy", name="karpathy")
+    out = admit.confirm(conn, add_handles=["github:karpathy"])
+    assert "a GitHub account cannot be an Oracle's root" in out["refused"][0]["reason"]
+    assert not roster.on_roster(conn, "github:karpathy")
+
+
+@pytest.mark.parametrize("ref", ["@dave", "https://dave.substack.com", "x:user:5"])
+def test_a_known_reference_lands_on_its_cluster_without_the_network(conn, monkeypatch, ref):
+    """A handle, URL or id the store already holds lands on the existing cluster, and no new
+    entity is minted."""
+    schema.upsert_entity(conn, "x:user:5", name="Dave", profile={"handle": "dave"},
+                         identity_links=["https://dave.substack.com"])
+    schema.upsert_entity(conn, "substack:dave", identity_links=["https://dave.substack.com"])
+    resolve.resolve_entities(conn)
+    head = schema.current_canonical(conn, "x:user:5")
+    before = conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0]
+    _no_network(monkeypatch)
+
+    out = admit.confirm(conn, add_handles=[ref])
+
+    entry = out["confirmed"][0]
+    assert entry["canonical_id"] == head and entry["name"] == "Dave"
+    assert entry["was_in_roster"] is True and entry["was_already_oracle"] is False
+    assert conn.execute("SELECT COUNT(*) FROM entities").fetchone()[0] == before
+
+
+def test_each_entry_says_who_it_is_and_what_was_already_true(conn, monkeypatch, no_venue):
+    """369d2497: Noah Smith went in as the nameless `blog:noahpinion.blog`, and the signals that
+    said so (no name, already in the roster) were shown and not acted on. Each entry now carries
+    the line to read back."""
+    _person(conn, "blog:noahpinion.blog")
+    _person(conn, "x:user:5", name="Dave")
+    admit.confirm(conn, canonical_ids=["x:user:5"])
+    monkeypatch.setattr(identify, "fetch_x_identity", lambda h: {
+        "user_id": "7", "display_name": "Nia", "bio": "", "site": "", "verified": False,
+        "followers": 1, "handle": "nia"})
+
+    out = admit.confirm(conn, canonical_ids=["blog:noahpinion.blog", "x:user:5"],
+                        add_handles=["@nia"])
+
+    said = {c["canonical_id"]: c for c in out["confirmed"]}
+    nameless = said["blog:noahpinion.blog"]
+    assert nameless["name"] is None and "no name on record" in nameless["said"]
+    assert nameless["was_in_roster"] is True and "already in your roster" in nameless["said"]
+    assert said["x:user:5"]["was_already_oracle"] is True
+    assert said["x:user:5"]["said"] == "Dave was already one of your Oracles."
+    assert said["x:user:7"]["was_in_roster"] is False and "new to your library" in \
+        said["x:user:7"]["said"]
+
+
 def test_confirmed_oracles_carries_footprint_members(conn):
     _person(conn, "x:user:1", name="Carol", links=["https://carol.substack.com"])
     _person(conn, "substack:carol", name="Carol", links=["https://carol.substack.com"])
@@ -126,6 +259,7 @@ from pipeline.oracles.pairs import FOOTPRINT_ENTRY_MODE, _one_adapter_per_public
 from pipeline.oracles import registry
 from pipeline.oracles import identify
 from pipeline.oracles import admit
+from pipeline.oracles import reference
 
 
 def _atoms(conn, who_id, source_type, n=1):
@@ -230,6 +364,9 @@ def test_a_merge_that_moves_the_head_reads_as_the_new_head_everywhere(conn):
     assert roster.heads(conn) == {head}
     assert [o["canonical_id"] for o in roster.confirmed_oracles(conn)] == [head]
     assert roster.on_roster(conn, head)
+    schema.upsert_entity(conn, "substack:dwarkesh", name="Dwarkesh",
+                         identity_links=["https://www.dwarkesh.com"])
+    resolve.resolve_entities(conn)
     seed_from_entities(conn, include_x=False)
     assert {r.canonical_id for r in pair_rows.walked(conn, ("blog", "substack"))} == {head}
 
@@ -242,6 +379,7 @@ def test_the_name_join_that_silently_returned_null_now_resolves(conn):
     resolve.resolve_entities(conn)
     roster.upsert_oracle(conn, "x:user:9", name="Dwarkesh Patel", source="screen")
     _person(conn, "blog:dwarkesh.com", name="Dwarkesh", links=["https://www.dwarkesh.com"])
+    _person(conn, "substack:dwarkesh", name="Dwarkesh", links=["https://www.dwarkesh.com"])
     resolve.resolve_entities(conn)
 
     seed_from_entities(conn)
@@ -251,7 +389,8 @@ def test_the_name_join_that_silently_returned_null_now_resolves(conn):
 
 def test_two_oracles_that_turn_out_to_be_one_person_keep_the_older_confirmation(conn):
     """`canonical_id` is the primary key, so a merge can collide. The oldest confirmation is the
-    one the user would recognise; `INSERT OR REPLACE` would pick by insertion order instead."""
+    one the user would recognise; `INSERT OR REPLACE` would pick by insertion order instead. The
+    links alone no longer make two Oracles one (ruled 2026-12-06): the user's merge does."""
     from pipeline.kb import resolve
     _person(conn, "x:user:9", name="D", links=["https://www.dwarkesh.com"])
     _person(conn, "blog:dwarkesh.com", name="D", links=[])
@@ -262,9 +401,12 @@ def test_two_oracles_that_turn_out_to_be_one_person_keep_the_older_confirmation(
     roster.upsert_oracle(conn, "x:user:9", name="Newer", source="screen")
     conn.commit()
 
-    # Link them: one cluster, head = blog:dwarkesh.com (sorts first).
+    # Link them, and the user says they are one: one cluster, head = blog:dwarkesh.com (sorts
+    # first).
     schema.upsert_entity(conn, "blog:dwarkesh.com", name="D",
                          identity_links=["https://www.dwarkesh.com"])
+    conn.execute("INSERT INTO oracle_merges (a, b) VALUES ('blog:dwarkesh.com', 'x:user:9')")
+    conn.commit()
     resolve.resolve_entities(conn)
 
     rows = roster.confirmed_oracles(conn)
@@ -394,3 +536,44 @@ def test_a_saved_post_is_not_evidence_that_the_adapter_works(conn):
         conn, pairs, ["blog:hyperdimensional.co", "substack:deanwball"])
 
     assert kept == [("blog", "https://hyperdimensional.co")]
+
+
+def _statements(conn, fn):
+    seen = []
+    conn.set_trace_callback(seen.append)
+    try:
+        out = fn()
+    finally:
+        conn.set_trace_callback(None)
+    return out, len(seen)
+
+
+def test_on_roster_costs_the_same_whatever_the_rosters_size(conn):
+    """Sources ask it of every item they hold; folding each roster row in Python cost 600,000
+    statements in one 93-second scrapers run."""
+    roster.upsert_oracle(conn, "x:user:1", name="A")
+    _, small = _statements(conn, lambda: roster.on_roster(conn, "x:user:404"))
+    for i in range(2, 40):
+        roster.upsert_oracle(conn, f"x:user:{i}", name=str(i))
+    _, large = _statements(conn, lambda: roster.on_roster(conn, "x:user:404"))
+    assert small == large == 2
+
+
+def test_oracle_row_finds_a_person_under_any_anchor_newest_first(conn):
+    """Two confirmations a merge made one person: asked by either member, the newest row, as
+    `list_oracles` orders them."""
+    from pipeline.kb import resolve
+    _person(conn, "x:user:9", name="D", links=["https://www.dwarkesh.com"])
+    _person(conn, "blog:dwarkesh.com", name="D", links=["https://www.dwarkesh.com"])
+    resolve.resolve_entities(conn)
+    roster.upsert_oracle(conn, "blog:dwarkesh.com", name="Older", source="screen")
+    conn.execute("UPDATE oracles SET confirmed_at='2020-01-01' WHERE canonical_id=?",
+                 ("blog:dwarkesh.com",))
+    roster.upsert_oracle(conn, "x:user:9", name="Newer", source="screen")
+    roster.upsert_oracle(conn, "x:user:5", name="Someone else", source="screen")
+    conn.commit()
+    newest = roster.list_oracles(conn)[0]["name"]
+    assert newest == "Someone else"
+    for member in ("x:user:9", "blog:dwarkesh.com"):
+        assert roster.oracle_row(conn, member)["name"] == "Newer"
+    assert roster.oracle_row(conn, "x:user:404") is None

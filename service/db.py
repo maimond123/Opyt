@@ -5,8 +5,9 @@ peers registry) so token material never travels with a knowledge-base store. Thi
 each written by one module: `tokens`, `owner_claims` (`tokens.py`), `owner_uploads`
 (`publications.py`), `grant_codes`, `agent_grants` (`grants.py`), `usage_daily` (`usage.py`),
 `accounts`, `account_links` (`accounts.py`), `account_peers` (`account_peers.py`), `pages`,
-`page_comments` (`pages/store.py`), `line_calls`, `line_seen` (`line.py`). Deleting a library removes its rows from all of them at
-once (`deletion.py`).
+`page_comments` (the shipped `pages/store.py`, whose `ddl()` this runs beside its own), `line_calls`,
+`line_seen` (`line.py`). Deleting a library removes its rows from all of them at once
+(`deletion.py`).
 
 A new table appears by itself on the next open; a new column on an existing table never does
 (`CREATE TABLE IF NOT EXISTS`), so it is listed in `_ADDED` too. Every caller opens and closes its own
@@ -16,8 +17,11 @@ connection: a `sqlite3` connection is bound to the thread that made it.
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 from opyt_core.paths import opyt_path
+from pages import store as pages_store
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS tokens (
@@ -137,39 +141,9 @@ CREATE TABLE IF NOT EXISTS account_links (
   expires_at       REAL NOT NULL      -- unix seconds, on Google's clock
 );
 
--- A PAGE OF SOURCES, readable by anyone holding its link until it expires (`pages/store.py`:
--- so many days after it was last opened). The id is the link's only secret. `items` is what the page is drawn from, per request, so a design change
--- reaches pages already made; a paper's fetched PDF sits beside it on disk (`pages/<id>/`).
-CREATE TABLE IF NOT EXISTS pages (
-  id      TEXT PRIMARY KEY,   -- 128 random bits
-  owner   TEXT NOT NULL,      -- the library that made it; only its owner token deletes it
-  title   TEXT NOT NULL,
-  note    TEXT,
-  answer  TEXT,               -- markdown: the host's answer, drawn above the sources
-  items   TEXT NOT NULL,      -- JSON list, one object per source, as `pages/render.py` takes it
-  made    REAL NOT NULL,      -- unix seconds
-  expires REAL NOT NULL       -- unix seconds; pushed out each time the page is opened
-);
-CREATE INDEX IF NOT EXISTS idx_pages_expires ON pages(expires);
-
--- A COMMENT on a page of sources, written by anyone holding the page's link, and deleted with its
--- page. The comment that starts a thread says where it is attached: `item`, and for a passage its
--- `quote` with the text around it, which is how the page finds the passage again. A reply names
--- its `thread`. Only `key_sha256`'s key, which the poster's browser holds, deletes it sooner.
-CREATE TABLE IF NOT EXISTS page_comments (
-  id         TEXT PRIMARY KEY,   -- random
-  page_id    TEXT NOT NULL,
-  thread     TEXT NOT NULL,      -- the id of the comment that started the thread: its own, for that one
-  item       INTEGER,            -- which source on the page, counted from 1 (0 is the answer); NULL on a reply
-  quote      TEXT,               -- the passage commented on; NULL for a whole source, and on a reply
-  prefix     TEXT,               -- the source's text just before the passage
-  suffix     TEXT,               -- and just after it
-  name       TEXT NOT NULL,      -- as the commenter typed it
-  body       TEXT NOT NULL,
-  made       REAL NOT NULL,      -- unix seconds
-  key_sha256 TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_page_comments_page ON page_comments(page_id, made);
+-- The pages of sources and their comments are `pages/store.py`'s `ddl()`, run beside this one. Pages
+-- once expired; the index their expiry was read by is dropped from a box made then.
+DROP INDEX IF EXISTS idx_pages_expires;
 
 -- A TOOL CALL WAITING FOR THE OWNER'S MAC. A web tool that changes the library cannot write the
 -- served copy, so it leaves the local tool's arguments here; the Mac takes them over the line,
@@ -231,9 +205,20 @@ def connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     # WAL, so a read never waits on a writer. Once set (it lives in the file) this takes no lock.
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(_DDL)              # CREATE … IF NOT EXISTS takes no lock once tables exist
+    # CREATE … IF NOT EXISTS takes no lock once tables exist
+    conn.executescript(_DDL + pages_store.DDL)
     _add_columns(conn)
     if conn.execute(_UNCLAIMED).fetchone() is not None:
         conn.execute(_CLAIM_SEED)
     conn.commit()
     return conn
+
+
+@contextmanager
+def opened() -> Iterator[sqlite3.Connection]:
+    """`connect()` for one `with` block, closed when it ends."""
+    conn = connect()
+    try:
+        yield conn
+    finally:
+        conn.close()

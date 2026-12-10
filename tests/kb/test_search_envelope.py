@@ -1,25 +1,25 @@
-"""`run_kb_search`'s response envelope — `{hits, notices, insights, trace, frontier_atoms}`.
+"""`run_kb_search`'s response envelope — `{hits, notices, insights, trace}`.
 
 A bare list has no header, so there would be nowhere to report a fact about the result (which
 arms ran, what units `score` is in, what a filter cost you). These pin the keys, and
 specifically pin the silent behaviours that need a reporting channel.
 
-`frontier_atoms`: a default call ranks its full k over HUMAN_ATTESTED atoms and answers the
-keyword-crawl population beside that list rather than inside it.
+An older library's topic finds (`entry_mode='frontier'`) stay stored and outside every search:
+no second list carries them, and asking for them by mode is refused (ruled 2026-12-07).
 
 The rule under test throughout: `notices` are sentences (repeat them to the user),
 `insights`/`trace` are values (reason over them, never recite).
 """
 from __future__ import annotations
 
-from pipeline.retrieval import local
+import pytest
+
 from pipeline.retrieval import reads as kb_entry
 from pipeline.curation import imports
 from pipeline.kb import schema
 from pipeline.kb.ingest_common import store_atom
 from pipeline.kb.ingest_common import snapshot_hash
 from pipeline.retrieval import cards
-from mcp_server.rider_rules import ONCE_PER_CONVERSATION
 from tests import mcp_session
 from pipeline.oracles import roster
 from pipeline.oracles import freshness
@@ -59,17 +59,11 @@ def _corpus(conn):
 
 # ── the shape ────────────────────────────────────────────────────────────────────
 
-def test_an_ordinary_query_returns_all_five_keys(kb_home):
-    """`frontier_atoms` is present on every default call —
-    including one that found no frontier atoms, so "none matched" and "this build has no such
-    list" cannot look the same. Scoping the call to a population removes it: the whole answer
-    is then that population and a second list would be the same list."""
+def test_an_ordinary_query_returns_the_four_keys(kb_home):
     conn = schema.connect(); _corpus(conn); conn.close()
     out = kb_entry.run_kb_search("framework", k=8)
-    assert set(out) == {"hits", "notices", "insights", "trace", "frontier_atoms"}
-    assert out["frontier_atoms"]["hits"] == []          # the corpus is all human-attested
-
-    scoped = kb_entry.run_kb_search("framework", entry_mode="frontier", k=8)
+    assert set(out) == {"hits", "notices", "insights", "trace"}
+    scoped = kb_entry.run_kb_search("framework", entry_mode="user-saved", k=8)
     assert set(scoped) == {"hits", "notices", "insights", "trace"}
 
 
@@ -83,7 +77,7 @@ def test_hits_are_exactly_what_the_bare_list_used_to_hold(kb_home):
 
     hits = kb_entry.run_kb_search("framework", k=8)["hits"]
     assert [h["atom_id"] for h in hits] == [h.atom_id for h in raw.hits]
-    assert {"citation_id", "atom_id", "snippet", "source_url", "score", "body_state",
+    assert {"citation_id", "atom_id", "snippet", "source_url", "matched", "of", "body_state",
             "payload"} <= set(hits[0])
 
 
@@ -224,28 +218,48 @@ def test_the_rewritten_keyword_query_is_visible(kb_home):
     assert out["trace"]["fts_query"] == '"agent" OR "framework"'
 
 
-def test_truncation_reports_the_score_at_the_boundary(kb_home):
-    """The instrument for "did top-k cut off good answers". `candidates` is a filter fact — how
-    many cleared the pre-filter, most possibly irrelevant. The two scores at the cut are the
-    relevance fact: near-identical means the cut landed mid-cluster, a large drop means k was
-    already the right number. Reported, never judged — no threshold here."""
-    conn = schema.connect(); _corpus(conn); conn.close()
-    out = kb_entry.run_kb_search("agent framework library", k=2)
-
-    assert len(out["hits"]) == 2
-    assert out["trace"]["ranked"] == 3                 # A, B, P all matched
-    cut = out["trace"]["cutoff"]
-    assert cut["last_returned"] == out["hits"][-1]["score"]
-    assert cut["next_best"] < cut["last_returned"]     # rank 3's score, the one you didn't get
-    assert [n["code"] for n in out["notices"]].count("results_truncated") == 1
-
-
-def test_cutoff_is_absent_when_nothing_was_cut(kb_home):
-    """Absent, not zeroed. There is no boundary to describe, and a 0.0 would read as one."""
+def test_each_hit_says_which_query_words_it_holds(kb_home):
+    """A rank says nothing about relevance: the first hit of a search the library cannot answer
+    still ranks first. `matched` says what it actually matched, as the index counts a match
+    (stemming included: "agents" holds "agent")."""
     conn = schema.connect(); _corpus(conn); conn.close()
     out = kb_entry.run_kb_search("agent framework library", k=8)
-    assert "cutoff" not in out["trace"]
+
+    got = {h["atom_id"]: (h["matched"], h["of"]) for h in out["hits"]}
+    assert got[B] == (["agent", "framework", "library"], 3)
+    assert got[A] == (["agent", "framework"], 3)
+    assert "score" not in out["hits"][0] and "cutoff" not in out["trace"]
     assert [n["code"] for n in out["notices"]] == []
+
+
+def test_a_what_is_new_hit_matched_no_words(kb_home):
+    """No query ran, so there is nothing a hit could have matched: null, not an empty list."""
+    conn = schema.connect(); _corpus(conn); conn.close()
+    out = kb_entry.run_kb_search(None, date_from="2024", k=8)
+    assert out["hits"] and all(h["matched"] is None and h["of"] is None for h in out["hits"])
+
+
+def test_a_weak_word_match_is_said(kb_home):
+    """Hits that each hold one of three words matched words, not a subject the library covers."""
+    conn = schema.connect(); _corpus(conn); conn.close()
+    out = kb_entry.run_kb_search("rollup tools library", k=8)
+    assert all(len(h["matched"]) == 1 for h in out["hits"])
+    assert "weak_match" in [n["code"] for n in out["notices"]]
+
+
+def test_a_cut_at_the_pool_says_at_least(kb_home, monkeypatch):
+    """The ranking collects at most a pool of hits, so a cut there is a floor. The pool is
+    `max(k * 5, 40)`; 40 matching items fill it at k=1."""
+    conn = schema.connect()
+    for i in range(41):
+        _add(conn, f"x:{i}", "x", "opinion", "x:user:1", [], f"agent note {i}",
+             entry_mode="user-saved")
+    conn.close()
+    out = kb_entry.run_kb_search("agent", k=1)
+    assert out["trace"]["pool_saturated"] and out["trace"]["showing"].startswith(
+        "1 of at least 40 ranked")
+    cut = next(n for n in out["notices"] if n["code"] == "results_truncated")
+    assert cut["at_least"] and "count=True" in cut["message"]
 
 
 def test_candidates_separates_unfiltered_from_filtered_to_nothing(kb_home):
@@ -354,14 +368,10 @@ def test_a_freshness_hiccup_never_breaks_a_search(kb_home, monkeypatch):
     assert _tools()["search"]("framework", k=8)["hits"]
 
 
-# ── the sectioned response ────────────────────────────────────
-# A frontier atom's score is not comparable to a human-attested one's — papers are
-# 24x denser than X posts, and a result set should not be mostly papers. So the
-# two populations are ranked apart and labeled, and no score crosses between them.
+# ── topic finds stay out ────────────────────────────────────────────────────────
 
-def _with_frontier(conn):
-    """The `_corpus` atoms plus three frontier ones whose scores fall off a cliff after the head,
-    so the block's own-top floor has a tail to remove."""
+def _with_topic_finds(conn):
+    """The `_corpus` atoms plus three topic finds that match the query better than any of them."""
     _corpus(conn)
     _add(conn, "paper:crawl/strong", "paper", "artifact", "openalex:1", ["ai-agents"],
          "an agent framework library", entry_mode="frontier")
@@ -371,79 +381,33 @@ def _with_frontier(conn):
          "a rollup proof dashboard", entry_mode="frontier")
 
 
-def test_a_default_call_ranks_humans_alone_and_labels_the_crawl_beside_them(kb_home):
-    """`hits` holds no frontier atom however well it scored, and the crawl
-    is not dropped either — it is returned under its own key, where a host can offer it as a
-    different kind of evidence rather than as more of the same."""
-    conn = schema.connect(); _with_frontier(conn); conn.close()
-    out = kb_entry.run_kb_search("agent framework library", k=8)
-
-    assert out["hits"], "the human-attested list must still be the answer"
-    assert all(h["entry_mode"] != "frontier" for h in out["hits"])
-    assert {h["atom_id"] for h in out["frontier_atoms"]["hits"]} <= {
-        "paper:crawl/strong", "paper:crawl/mid", "github:crawl/weak"}
-    assert out["frontier_atoms"]["candidates"] == 3          # cleared the frontier scope
+def test_a_default_search_reaches_no_topic_find_and_lists_none_beside_it(kb_home):
+    conn = schema.connect(); _with_topic_finds(conn); conn.close()
+    for out in (kb_entry.run_kb_search("agent framework library", k=25),
+                _tools()["search"]("agent framework library", k=25),
+                kb_entry.run_kb_search(None, date_from="1900", k=25)):
+        assert out["hits"], "the human-attested list is still the answer"
+        assert all(h["entry_mode"] != "frontier" for h in out["hits"])
+        assert "frontier_atoms" not in out
+        assert not any("frontier" in n["code"] for n in out["notices"])
 
 
-def test_an_explicit_scope_returns_one_list_and_no_second_one(kb_home):
-    """"More frontier" needed no new tool and no new surface — it is the same call, scoped.
-    Pinned because the alternative (a separate frontier search tool) was rejected on the
-    cost of host tool-selection past ~30 tools."""
-    conn = schema.connect(); _with_frontier(conn); conn.close()
-    out = kb_entry.run_kb_search("agent framework library", entry_mode="frontier", k=20)
-
-    assert out["hits"] and all(h["entry_mode"] == "frontier" for h in out["hits"])
-    assert "frontier_atoms" not in out
-    assert out["trace"]["filters"]["entry_mode"] == "frontier"   # applied, and said so
+def test_asking_for_topic_finds_by_mode_is_refused_with_the_modes_it_takes(kb_home):
+    conn = schema.connect(); _with_topic_finds(conn); conn.close()
+    for mode in ("frontier", ["user-saved", "frontier"]):
+        with pytest.raises(ValueError, match="entry_mode takes 'user-saved'"):
+            kb_entry.run_kb_search("agent framework library", entry_mode=mode)
 
 
-def test_a_broken_frontier_pass_costs_the_answer_nothing(kb_home, monkeypatch):
-    """Fail-safe: the block is an addition to the answer; a query that
-    would have worked before it existed must still work. Degrade to an empty block plus a
-    notice — never a raised exception, and never a silently missing key."""
-    conn = schema.connect(); _with_frontier(conn); conn.close()
-
-    def _boom(*a, **kw):
-        raise RuntimeError("frontier pass exploded")
-    monkeypatch.setattr(local, "_frontier_block", _boom)
-    out = kb_entry.run_kb_search("agent framework library", k=8)
-
-    assert out["hits"]                                    # the real answer survived
-    assert out["frontier_atoms"]["hits"] == []
-    note = next(n for n in out["notices"] if n["code"] == "frontier_block_failed")
-    assert "RuntimeError" in note["error"]
-
-
-def test_a_card_says_which_list_it_came_from(kb_home):
-    """`entry_mode` is user-facing policy, not just a filter column. Cards get copied out of
-    their list — into a citation, a follow-up call — and one read alone must still say whether a
-    person vouched for it or a keyword query found it."""
-    conn = schema.connect(); _with_frontier(conn); conn.close()
-    out = kb_entry.run_kb_search("agent framework library", k=8)
-
-    assert {h["entry_mode"] for h in out["hits"]} <= set(schema.HUMAN_ATTESTED)
-    assert all(h["entry_mode"] == "frontier" for h in out["frontier_atoms"]["hits"])
-
-
-def test_the_search_tool_exposes_the_scope_and_keeps_the_latest_notice_apart(
-        kb_home, monkeypatch):
-    """`frontier_atoms` is the crawl's atoms that matched this query; `latest` counts everything
-    that arrived since the user last looked, whatever the query."""
-    conn = schema.connect(); _with_frontier(conn); conn.close()
-    search = _tools()["search"]
-    monkeypatch.setattr("pipeline.arrivals.notice.notice", lambda conn, now: {"arrived": 7})
-
-    out = search("agent framework library", k=8)
-
-    assert out["latest"] == {"arrived": 7, "host_note": ONCE_PER_CONVERSATION}
-    assert "hits" in out["frontier_atoms"]                 # this query's crawl results
-    scoped = search("agent framework library", entry_mode="frontier")
-    assert "frontier_atoms" not in scoped
+def test_the_topic_finds_stay_stored_and_open(kb_home):
+    """Out of search, not deleted: `open` still reads one by its id."""
+    conn = schema.connect(); _with_topic_finds(conn); conn.close()
+    assert kb_entry.kb_open("paper:crawl/strong").get("error") is None
 
 
 # ── the thin-coverage enrichment offer ──────────────────────────────────────────
 #
-# Why it exists: enrichment (watch a subject + survey the web on it) is not only for onboarding
+# Why it exists: enrichment (survey the web on a subject) is not only for onboarding
 # moments. The highest-intent moment is mid-use: a
 # user who searches for a subject their store barely covers has just said, by asking, that they
 # care about something OPYT is thin on. Root-agnostic, and better signal than any tag count.
@@ -458,7 +422,7 @@ def test_a_thin_unfiltered_search_offers_enrichment_once_per_conversation(kb_hom
 
     note = next(n for n in out["notices"] if n["code"] == "thin_coverage")
     assert note["ranked"] == 3 and note["asked"] == 8
-    assert "watch(action='preview')" in note["message"] and "web-search" in note["message"]
+    assert "web-search" in note["message"] and "watch" not in note["message"]
     assert "`look`" in note["message"]                # a named thing, searched outside
     assert "once per conversation" in note["message"]
 

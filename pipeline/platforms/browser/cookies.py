@@ -347,11 +347,13 @@ def _read_selected_candidate(domains, chosen: dict, source: str) -> dict:
     if err is not None:
         raise SyncAuthError(remediation(_classify_failure(err), backend, source))
     if not cookies:
-        # The row was there and the read came back empty: reporting "not logged in" would
-        # be wrong, and returning {} would send an empty Cookie header and 401 far from here.
+        # The row was there and the read came back empty: the browser could not decrypt it.
+        # Seen when Chrome 158 stopped decrypting cookies an older Chrome wrote; it drops them
+        # the next time the profile opens, so the cure is signing in again, not checking.
         raise SyncAuthError(
-            f"Found a {source} session in {who}, but reading it back returned nothing. Open "
-            f"{backend.label}, confirm you are still signed in to {source}, then re-run.")
+            f"Found a {source} session in {who}, but reading it back returned nothing: "
+            f"{backend.label} can no longer decrypt it, which happens after a browser update. "
+            f"Call onboard(source='{source.lower()}') to sign in to {source} again, then re-run.")
     log(f"[cookies] using {source} session from {who} ({chosen['label']})")
     return cookies
 

@@ -38,7 +38,8 @@ def store(kb_home):
     schema.upsert_entity(conn, "x:user:1", name="Will", identity_links=["https://willcb.com"], profile={"handle": "willccbb"})
     schema.upsert_entity(conn, "blog:willcb.com", name="Will", identity_links=["https://willcb.com"])
     schema.set_canonical_ids(conn, {"x:user:1": "x:user:1", "blog:willcb.com": "x:user:1"})
-    roster.upsert_oracle(conn, "x:user:1", name="Will")
+    # Added from his site, so the site is pulled too (an X-rooted Oracle's site is a link).
+    roster.upsert_oracle(conn, "blog:willcb.com", name="Will")
     seed_from_entities(conn)
     yield conn
     conn.close()

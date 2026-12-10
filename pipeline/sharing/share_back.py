@@ -30,7 +30,7 @@ def offer(kb_name: str) -> dict | None:
         return None
     notice = {
         "code": "reciprocal_offer", "kb": kb_name,
-        "message": f"That answer came from {kb_name}'s knowledge base. If the user has one of "
+        "message": f"That answer came from {kb_name}'s library. If the user has one of "
                    f"their own, ask whether they want to share it back — the `share` tool "
                    f"returns a link they can send. Ask once; do not raise it again."}
     try:

@@ -2,8 +2,9 @@
 
 from dataclasses import dataclass
 
-from pipeline.kb import footprint_photos, ingest_x_footprint as footprint
+from pipeline.kb import ingest_x_footprint as footprint
 from pipeline.kb.ingest_common import StageTimer
+from pipeline.oracles.sources.inputs import image_cache
 from pipeline.worker.quota_loop.source import YOURS, Outcome
 from pipeline.oracles.sources.threads import tail_state
 
@@ -51,20 +52,14 @@ class Tails(Source):
         group = [t for g in footprint._filter_and_stitch(list(walk.tweets)) for t in g]
         if not group:
             raise ValueError("thread response has no usable author chain")
-        writer = footprint._GroupWriter(conn, img_cache=reading.images(ctx),
+        writer = footprint._GroupWriter(conn, img_cache=image_cache(ctx),
                                          seen={work.atom_id: work.raw_hash}, timer=StageTimer(),
                                          tail_rules=tail_state)
         prepared = writer.produce(group, atom_id=work.atom_id, decision=tail_state.FETCHED)
         complete = prepared is not None and not prepared["article_incomplete"]
-        # The thread renders the photo reads the cache holds; one still unread is owed with the
-        # write, to the photo source.
-        owes_photos = (prepared is not None and prepared["decided"] is not None
-                       and prepared["photos_owed"])
 
         def finish(written):
             state.finish(conn, written, complete=complete)
-            if owes_photos:
-                footprint_photos.owe(conn, work.atom_id, prepared["who_id"], prepared["group"])
 
         if prepared is not None and prepared["decided"] is not None:
             owed = writer._owed_links(group, work.atom_id)

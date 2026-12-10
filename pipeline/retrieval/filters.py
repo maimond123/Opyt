@@ -4,7 +4,7 @@ pipeline/retrieval/filters.py — the pre-filter: which atoms a read may conside
 One spelling of every filter a read takes (`tags`, `what_kind`, `source_type`, `who_id`, the date
 bounds and `entry_mode`), shared by the filter itself (`candidate_atom_ids`), the counterfactual
 that prices each filter (`filter_costs`), the undated count behind the `undated_excluded` notice,
-and the store's date span shown before sharing. Search, aggregate and feed all filter through here,
+and the store's date span shown before sharing. Search and aggregate both filter through here,
 so the surfaces cannot drift.
 """
 
@@ -122,8 +122,8 @@ def candidate_atom_ids(conn, tags: list[str] | None, what_kind: str | None,
 
 
 def entry_mode_clause(modes: list[str]) -> str:
-    """`a.entry_mode IN (?, …)` for these modes — the allow-list's one SQL spelling, shared by the
-    pre-filter and the feed. The caller passes `modes` as the params."""
+    """`a.entry_mode IN (?, …)` for these modes — the allow-list's one SQL spelling, used by the
+    pre-filter. The caller passes `modes` as the params."""
     return f"a.entry_mode IN ({','.join('?' * len(modes))})"
 
 

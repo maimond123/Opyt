@@ -8,6 +8,7 @@ from __future__ import annotations
 import pytest
 
 from pipeline.oracles.sources.archive import post_pages
+from pipeline.platforms.web import discover
 from pipeline.platforms.web.article import declares
 
 STRATECHERY = post_pages.learn(["https://stratechery.com/2026/its-not-you-its-me/",
@@ -62,7 +63,7 @@ def test_a_feed_teaches_nothing_from_another_host_or_one_post():
     ("https://reactionwheel.net/image-sitemap-1.xml", False),
 ])
 def test_a_cms_sitemap_names_what_it_files(name, nonpost):
-    assert post_pages.filed_as_nonpost(name) is nonpost
+    assert discover.filed_as_nonpost(name) is nonpost
 
 
 @pytest.mark.parametrize("fits_feed,said,post", [

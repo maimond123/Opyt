@@ -99,12 +99,12 @@ def _preview_everyone(acct: account.Account, held: list[dict], google: str | Non
                                *([link.roster_row(google)] if google else [])],
             "service": acct.url,
             "consent": [
-                f"This takes the whole knowledge base down, not one reader, and cannot be "
+                f"This takes the whole library down, not one reader, and cannot be "
                 f"undone. All {len(held)} of them lose access on their next request.",
                 "Everything Opyt's server holds for it is deleted: its copy, every invite and "
                 "share link, the count of its reads, and its link to a Google account if it has "
                 "one, so claude.ai and ChatGPT can no longer read it.",
-                "The knowledge base on this computer stays as it is. Sharing it or connecting "
+                "The library on this computer stays as it is. Sharing it or connecting "
                 "Opyt to Google again starts over, with new invites for everyone.",
                 "To cut off one person instead, pass their name as `reader`; "
                 "`reader='google'` disconnects only the user's own claude.ai and ChatGPT.",

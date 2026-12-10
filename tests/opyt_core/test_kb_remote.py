@@ -48,7 +48,10 @@ def test_remote_open_and_aggregate_equal_local(remote):
     opened = kb_entry.kb_open(hit["atom_id"], kb=PEER)
     assert opened == kb_entry.kb_open(hit["atom_id"], kb=owner, as_kb=PEER)
     assert opened["raw"], "the snapshot body must survive the hop"
-    for scope in (None, {"tags": ["ai-agents"]}, {"source_type": "github"}):
+    # The last scope is the local `search(count=True)`'s: every filter named, the unset ones None.
+    for scope in (None, {"tags": ["ai-agents"]}, {"source_type": "github"},
+                  {"tags": None, "what_kind": None, "source_type": "github", "who": None,
+                   "who_id": None, "date_from": None, "date_to": None, "entry_mode": None}):
         assert (kb_entry.kb_aggregate(scope=scope, kb=PEER)
                 == kb_entry.kb_aggregate(scope=scope, kb=owner, as_kb=PEER)), scope
 

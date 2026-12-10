@@ -7,9 +7,8 @@ topic, tag and company pages, team bios and sign-in pages besides posts: 1,010 o
 3,966 stored pages were index pages. No site gets a rule of its own, and no model reads a page.
 Three signals, in order:
 
-1. A CMS sitemap files a page under a non-post type. WordPress core, Yoast and Ghost name their
-   child sitemaps by type (`wp-sitemap-taxonomies-companies-1.xml`, `page-sitemap.xml`,
-   `sitemap-pages.xml`), and the walk does not read those children.
+1. A CMS sitemap files a page under a non-post type, and the walk does not read that child
+   (`platforms/web/discover.children_to_read`).
 2. A site with a feed lists its posts there, and only its posts. A page whose address has the shape
    of the feed's posts is a post; one that does not is kept only if it labels itself an article
    and states its publish time (a post outside the feed's section, a second part). A label alone
@@ -28,13 +27,6 @@ from urllib.parse import urlsplit
 
 from pipeline.platforms.url_canon import host_of
 
-# Child-sitemap name parts that file pages which are not posts. "post", "image" and custom post
-# types (podcast, announcement) are posts or hold them; custom taxonomies are caught by
-# WordPress core's "taxonomies" part, not by name.
-_NONPOST_TYPES = frozenset({
-    "page", "pages", "tag", "tags", "post_tag", "category", "categories", "taxonomy",
-    "taxonomies", "author", "authors", "user", "users", "attachment", "attachments",
-})
 _MONTHS = frozenset("jan feb mar apr may jun jul aug sep sept oct nov dec january february march "
                     "april june july august september october november december".split())
 
@@ -44,12 +36,6 @@ class Shapes:
     """The address shapes of a site's posts, learned from its feed."""
     shapes: frozenset
     sections: frozenset
-
-
-def filed_as_nonpost(sitemap_url: str) -> bool:
-    """True when a child sitemap's name files its pages under a non-post type."""
-    name = urlsplit(sitemap_url).path.rsplit("/", 1)[-1].lower()
-    return bool(set(re.split(r"[-_.]", name)) & _NONPOST_TYPES) or "post_tag" in name
 
 
 def _segments(url: str) -> list[str]:
@@ -105,3 +91,4 @@ def is_post(fits_feed: bool | None, declares: dict) -> bool:
     if fits_feed is not False:
         return True
     return bool(declares.get("article") and declares.get("published"))
+

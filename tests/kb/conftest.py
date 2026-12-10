@@ -29,44 +29,6 @@ def _x_meter_is_per_test():
     x_rate._RATE_STATE.clear()
 
 
-@pytest.fixture(autouse=True)
-def ocr(monkeypatch):
-    """Fake `chart_read.read_image` — the image seam.
-
-    Autouse, so no atom-KB test can reach a real image model by omission. Requesting `ocr` in a
-    signature yields this same instance, so a test that wants to assert on the reads just names it;
-    a test that merely happens to ingest a post containing an image gets a deterministic fake for
-    free instead of a live call. That asymmetry is deliberate: the failure being prevented is a
-    test that never mentions images at all silently paying for them.
-
-    The X tweet-media path and the long-form markdown path both run the OCR cascade, so patching
-    anything else intercepts nothing and the call falls through to real HTTP (which is why
-    `tests/conftest.py` blocks live `llm_client.call` — a fall-through must fail by name, not hang).
-
-    `ocr.calls` is every URL read, in dispatch order. `ocr.respond(fn)` swaps the behavior, where
-    `fn(url, context) -> MediaRead | None` and None means the read FAILED (the poison-value rule:
-    caller must not cache it). The default returns document-substance text echoing the URL."""
-    from pipeline import chart_read
-
-    class _Ocr:
-        def __init__(self):
-            self.calls: list[str] = []
-            self._fn = lambda url, context: chart_read.MediaRead(f"desc({url})", "chart")
-
-        def respond(self, fn):
-            self._fn = fn
-            return self
-
-        def _read(self, url, *, context=""):
-            self.calls.append(url)
-            return self._fn(url, context)
-
-    spy = _Ocr()
-    monkeypatch.setattr(chart_read, "read_image", spy._read)
-    return spy
-
-
-
 @pytest.fixture()
 def no_venue(monkeypatch):
     """This site is not a research venue — the answer OpenAlex gives for 14 of 15 real blog hosts.

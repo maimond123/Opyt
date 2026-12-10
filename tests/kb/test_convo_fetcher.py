@@ -161,7 +161,6 @@ def test_standalone_bookmark_skips_thread_fetch_but_marks_ledger(kb_home, monkey
     from pipeline.kb import derive, schema
     from pipeline.oracles.sources.threads import state
     import pipeline.ingestion.x_render as twapi_mod
-    import pipeline.kb.vision as vision
     from pipeline.ingestion.utils import load_state
     from opyt_core.paths import opyt_home
     from tests.kb.saved_x_support import save
@@ -175,7 +174,6 @@ def test_standalone_bookmark_skips_thread_fetch_but_marks_ledger(kb_home, monkey
     monkeypatch.setattr(twapi_mod, "tweet_to_markdown",
                         lambda norm, article=None, thread_tweets=None, source=None,
                         footer_label=None: f"body {norm['id']}")
-    monkeypatch.setattr(vision, "enrich_tweet_media", lambda norm, cache: 0)
     monkeypatch.setattr(derive, "derive_x", _fake_derive)
     monkeypatch.setattr(x_conversation, "fetch_conversation",
                         lambda *a: pytest.fail("the import read a conversation"))
@@ -192,7 +190,7 @@ def test_standalone_bookmark_skips_thread_fetch_but_marks_ledger(kb_home, monkey
 @pytest.fixture()
 def saved_post(kb_home, monkeypatch):
     from unittest.mock import Mock
-    from pipeline.kb import derive, schema, vision
+    from pipeline.kb import derive, schema
 
     norm = {"id": "100", "text": "A saved post", "replyCount": 1, "isReply": False,
             "author": {"id": "100", "name": "U", "userName": "u"},
@@ -202,13 +200,11 @@ def saved_post(kb_home, monkeypatch):
     monkeypatch.setattr(x_local, "auth_headers", lambda *a, **k: {})
     monkeypatch.setattr(x_conversation, "fetch_tweets_by_ids", lambda *a, **k: [norm])
     monkeypatch.setattr(derive, "derive_x", _fake_derive)
-    images = Mock(return_value=0)
-    monkeypatch.setattr(vision, "enrich_tweet_media", images)
     snapshot = Mock(wraps=ingest_x.changed_hash)
     monkeypatch.setattr(ingest_x, "changed_hash", snapshot)
     monkeypatch.setattr(bookmarks, "changed_hash", snapshot)
     conn = schema.connect()
-    yield conn, norm, images, snapshot
+    yield conn, norm, snapshot
     conn.close()
 
 
@@ -244,7 +240,7 @@ def test_failed_context_still_writes_the_atom_bare_and_retries(saved_post, monke
     from pipeline.ingestion.utils import load_state
     from pipeline.kb import schema
 
-    conn, _, images, snapshot = saved_post
+    conn, _, snapshot = saved_post
     bookmark = path == "bookmark"
     calls = []
 
@@ -263,10 +259,8 @@ def test_failed_context_still_writes_the_atom_bare_and_retries(saved_post, monke
     assert schema.count_atoms(conn, "x") == (1 if bookmark else 0)
     assert signals() == (1 if bookmark else 0)
     assert bool(schema.load_hashes(conn, "x")) is bookmark
-    # The bookmark atom was really RENDERED and hashed, not stubbed in — and its images were read,
-    # because the VLM is not what failed.
+    # The bookmark atom was really RENDERED and hashed, not stubbed in.
     assert snapshot.called is bookmark
-    assert images.called is bookmark
     # Either way `tid` is NOT marked resolved. That is the whole retry mechanism.
     assert "100" not in load_state(kb_home / "x_convo_checked.json")
 
@@ -301,7 +295,7 @@ def test_focal_article_teaser_is_written_then_re_minted(saved_post, monkeypatch,
     from pipeline.ingestion.utils import load_state
     from pipeline.kb import schema
 
-    conn, norm, images, snapshot = saved_post
+    conn, norm, snapshot = saved_post
     bookmark = path == "bookmark"
     node = {"title": "Article", "preview_text": "Preview"}
     norm["article"] = {"article_results": {"result": node}}
@@ -349,7 +343,6 @@ def test_a_spent_tweetdetail_meter_never_costs_a_save(kb_home, monkeypatch):
     from pipeline.kb import derive, schema
     from pipeline.oracles.sources.threads import state
     import pipeline.ingestion.x_render as twapi_mod
-    import pipeline.kb.vision as vision
     from tests.kb.saved_x_support import save
 
     norms = [{"id": str(i), "isReply": True, "replyCount": 0, "text": f"t{i}",
@@ -358,7 +351,6 @@ def test_a_spent_tweetdetail_meter_never_costs_a_save(kb_home, monkeypatch):
     monkeypatch.setattr(twapi_mod, "tweet_to_markdown",
                         lambda norm, article=None, thread_tweets=None, source=None,
                         footer_label=None: f"body {norm['id']}")
-    monkeypatch.setattr(vision, "enrich_tweet_media", lambda norm, cache: 0)
     monkeypatch.setattr(derive, "derive_x", _fake_derive)
     monkeypatch.setattr(x_conversation, "fetch_conversation",
                         lambda *a: (_ for _ in ()).throw(x_rate.XRateLimited("budget spent")))

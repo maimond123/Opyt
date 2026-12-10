@@ -1,4 +1,4 @@
-"""`service/pages/render.py` — a page of sources drawn from stored snapshots.
+"""`pages/render.py` — a page of sources drawn from stored snapshots.
 
 The rules worth pinning are the quiet ones: what a scraped body may not carry onto the page (a
 script, a handler, a style), the link cards a snapshot repeats, the site name a blog's title
@@ -12,13 +12,13 @@ import hashlib
 import re
 from datetime import date
 
-from service.pages import cards, render
+from pages import cards, render
 
-MADE, DAYS = date(2026, 10, 13), 90
+MADE = date(2026, 10, 13)
 
 
 def draw(*items: dict, title: str = "Sources", answer: str | None = None) -> str:
-    return render.page(list(items), title=title, note=None, answer=answer, made=MADE, days=DAYS)
+    return render.page(list(items), title=title, note=None, answer=answer, made=MADE)
 
 
 def post(text: str, **extra) -> dict:
@@ -60,7 +60,7 @@ def test_a_source_type_cannot_break_out_of_its_attribute():
 
 
 def test_every_script_on_a_page_is_one_the_policy_names():
-    for html in (draw(post("hi")), render.gone(DAYS)):
+    for html in (draw(post("hi")), render.gone()):
         for script in re.findall(r"<script>(.*?)</script>", html, re.S):
             digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
             assert f"'sha256-{digest}'" in render.CSP
@@ -70,7 +70,7 @@ def test_every_script_on_a_page_is_one_the_policy_names():
 
 
 def test_only_a_live_page_carries_the_comments_script():
-    assert "/comments" in draw(post("hi")) and "/comments" not in render.gone(DAYS)
+    assert "/comments" in draw(post("hi")) and "/comments" not in render.gone()
 
 
 # ── link cards ────────────────────────────────────────────────────────────────────
@@ -139,10 +139,10 @@ def test_a_paper_with_no_pdf_shows_its_abstract_and_says_so():
     assert "We study." in out and "no open PDF" in out and "<iframe" not in out
 
 
-def test_the_expired_page_is_opyts_and_says_so():
-    out = render.gone(DAYS)
-    assert "This page has expired" in out and "useopyt.com" in out
-    assert "deleted 90 days after it was last opened" in out
+def test_the_gone_page_is_opyts_and_says_so():
+    out = render.gone()
+    assert "This page is gone" in out and "useopyt.com" in out
+    assert "taken it down" in out and "days" not in out
     assert '<meta name="robots" content="noindex, nofollow">' in out
 
 

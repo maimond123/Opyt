@@ -47,7 +47,10 @@ def hit_card(h, kb_name: str) -> dict:
         "snippet_span": list(h.snippet_span) if h.snippet_span else None,
         "source_url": h.source_url,
         "cite": cite(h.source_url, h.who_name, h.source_type, h.when_ts),
-        "score": round(h.score, 4),
+        # Which of the query's words this item holds, of how many: a hit holding one of four
+        # matched a word, not the subject. None when no query ran.
+        "matched": h.matched,
+        "of": h.of,
         # On the card so a card read alone still says which section it belongs to.
         "entry_mode": h.entry_mode,
         "body_state": h.body_state,   # "complete"/"partial"/"absent"/"pending" — qualifies `snippet`

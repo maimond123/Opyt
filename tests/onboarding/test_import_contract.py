@@ -33,7 +33,6 @@ ALLOWED: dict[str, set[str]] = {
     # ── the steps ──
     "pipeline/onboarding/phase.py": {O + "roots", "opyt_core.paths",
                                      "pipeline.curation.collectors", "pipeline.kb.schema",
-                                     "pipeline.topics.store",
                                      # platforms' session checks (QP2)
                                      "pipeline.platforms.connections"},
     "pipeline/onboarding/connect.py": {O + "roots", O + "service_signin",
@@ -47,11 +46,20 @@ ALLOWED: dict[str, set[str]] = {
     "pipeline/onboarding/optional_keys.py": {"opyt_core.github_device", "opyt_core.key_page",
                                              "opyt_core.keys", "opyt_core.credentials_registry",
                                              "opyt_core.paths", "pipeline.credentials",
-                                             "pipeline.kb.schema"},
+                                             "pipeline.kb.schema",
+                                             # a stored OpenAlex key or GitHub sign-in ends the
+                                             # refusal of the free limit; the OpenAlex key wakes
+                                             # the scrapers (2026-12-07)
+                                             "pipeline.platforms.papers.openalex",
+                                             "pipeline.platforms.github.search",
+                                             "pipeline.worker.job_queue",
+                                             "pipeline.worker.registry"},
     "pipeline/onboarding/handoff.py": {O + "roots", O + "worker_check", "pipeline.kb.schema",
                                        "pipeline.oracles.ranking",
                                        # the offer to read the library from claude.ai (2026-10-12)
-                                       "pipeline.sharing.account"},
+                                       "pipeline.sharing.account",
+                                       # why a platform's first read was given up (2026-12-07)
+                                       "pipeline.curation.collectors", "pipeline.refusals"},
     # X through the sign-in Opyt's service runs, off macOS (2026-10-12)
     "pipeline/onboarding/service_signin.py": {"opyt_core.keys", "opyt_core.paths",
                                               "pipeline.sharing.account",

@@ -2,12 +2,15 @@
 pipeline/oracles/discovery/profile.py — flow: find a person's other sources, rooted at a
 confirmed X, Substack, blog or ORCID profile:
 
-  1. the root profile, every other profile page of theirs (another X bio, a Substack or GitHub
-     profile, an ORCID record), and the accounts each declares   (`probes`)
+  1. the root profile, every other profile page of theirs (another X bio, a Substack profile,
+     an ORCID record), and the accounts each declares   (`probes`)
   2. the sites their own X posts link, top `POST_CANDIDATES`   (`post_links`)
   3. one read of each candidate: does it link back?   (`backlink`)
-  4. one hop: a source that links back may declare more of theirs, read the same way
-  5. a verdict for each   (`verdict.judge`)
+  4. a sample of each website of theirs: does it hold their writing?   (`site_sample`, `writing`)
+  5. one hop: a source that links back may declare more of theirs, and a site of theirs may list
+     a Substack's posts, on its writing page (`backlink.listed_on`) or in its sampled pages;
+     each is read the same way
+  6. a verdict for each   (`verdict.judge`)
 
 Nothing is guessed from a handle and no search engine is asked. Nothing here writes: `register`
 in `sources/web/discovery.py` records what the verdicts say. No outbound work here is paid — the
@@ -16,7 +19,8 @@ X profile probe runs on the user's own session.
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from urllib.parse import urlparse
 
 from pipeline.ingestion.utils import log
 from pipeline.kb import resolve
@@ -24,7 +28,9 @@ from pipeline.oracles.discovery import backlink
 from pipeline.oracles.discovery import post_links
 from pipeline.oracles.discovery import probes
 from pipeline.oracles.discovery import shaping
+from pipeline.oracles.discovery import site_sample
 from pipeline.oracles.discovery import verdict
+from pipeline.oracles.discovery import writing
 from pipeline.oracles.discovery.verdict import Candidate
 from pipeline.platforms.source_classify import classify_source
 from pipeline.platforms.url_canon import canonical_identity
@@ -36,10 +42,11 @@ POST_CANDIDATES = 40
 
 # The reason a source declared on a profile page of theirs carries, by the page's type.
 _DECLARED_ON = {"x": "in their X bio", "substack": "on their Substack profile",
-                "blog": "on their site", "github": "on their GitHub profile",
+                "blog": "on their site",
                 "orcid": "on their ORCID record", "openalex": "on their ORCID record"}
-# What a back-link read can tell nothing about: their own accounts by declaration only.
-_NOT_READ = ("x", "orcid", "scholar")
+# What a back-link read can tell nothing about: their own accounts by declaration only. A GitHub
+# account is never read: `verdict` drops it.
+_NOT_READ = ("x", "orcid", "scholar", "github")
 
 
 def _label(seed_type: str) -> str:
@@ -57,9 +64,6 @@ def _read_profile(username: str, seed_type: str) -> tuple[dict, list, list, str]
     elif seed_type in ("orcid", "openalex"):
         info, sources, _targets = probes.probe_orcid_profile(username)
         root_id = canonical_identity(info.get("root_url") or "")
-    elif seed_type == "github":
-        info, sources, _targets = probes.probe_github_profile(username)
-        root_id = canonical_identity(info.get("root_url") or f"github.com/{username}")
     else:
         info, sources = probes.probe_twitter_bio(username)
         root_id = canonical_identity(f"x.com/{username}")
@@ -90,19 +94,50 @@ def _read(c: Candidate) -> bool:
     return not (pl and pl.type in _NOT_READ)
 
 
+def _listing(cands: list[Candidate], facts: dict, oracle_ids: frozenset, name: str) -> list[Candidate]:
+    """The sites of theirs whose home page links a writing page or a publication's posts: the
+    only ones `listed_on` looks at."""
+    return [c for c in cands if (f := facts.get(c.key)) and (f.writing or f.home_posts)
+            and verdict.theirs(c, bool(f.links_to & oracle_ids), f, name)]
+
+
+def _websites(cands: list[Candidate], facts: dict, oracle_ids: frozenset, name: str) -> list[Candidate]:
+    """The websites of theirs that were read and are not served by Substack: the ones sampled."""
+    return [c for c in cands if (f := facts.get(c.key)) and f.reached and not f.substack
+            and (pl := classify_source(c.url)) is not None and pl.type == "blog"
+            and verdict.theirs(c, bool(f.links_to & oracle_ids), f, name)]
+
+
+def sample_site(c: Candidate, f, oracle_ids: frozenset, name: str):
+    """One website of theirs, sampled: `f` with whether it holds their writing, and the Substacks
+    its sampled pages list added to what its writing pages list."""
+    s = site_sample.read(c.url)
+    if s is None:
+        return f
+    judged = writing.judge(c.url, s.pages, listed=s.listed, name=name, feed=bool(f.has_feed),
+                             typed=s.typed, scoped=bool(urlparse(c.url).path.strip("/")),
+                             links_back=bool(f.links_to & oracle_ids))
+    log(f"  [discovery] {c.key}: {'writing' if judged.keep else 'a project'} ({judged.reason})")
+    listed = tuple(dict.fromkeys(f.listed + backlink.listed(s.posts, s.urls)))
+    return replace(f, writes=judged.keep, listed=listed)
+
+
 def _one_hop(cands: list[Candidate], facts: dict, oracle_ids: frozenset) -> list[Candidate]:
-    """What the sources that link back declare as theirs, not already a candidate."""
+    """What the sources that link back declare as theirs, and the Substacks a site of theirs
+    lists (`Facts.listed`), not already a candidate."""
     have = {c.key for c in cands}
-    out = []
+    hops = []
     for c in cands:
         f = facts.get(c.key)
-        if not f or not (f.links_to & oracle_ids):
-            continue
-        for url in f.declared:
-            key = canonical_identity(url)
-            if key and key not in have:
-                have.add(key)
-                out.append(Candidate(key, shaping.normalize_url(url), via=c.key))
+        if f:
+            hops += [(c.key, url, False) for url in f.declared if f.links_to & oracle_ids]
+            hops += [(c.key, url, True) for url in f.listed]
+    out = []
+    for via, url, listed in hops:
+        key = canonical_identity(url)
+        if key and key not in have:
+            have.add(key)
+            out.append(Candidate(key, shaping.normalize_url(url), via=via, listed=listed))
     return out
 
 
@@ -156,6 +191,7 @@ def discover_profile(username: str, seed_type: str = "x", *, others: list | tupl
     info, own, declared, root_id = _read_profile(username, seed_type)
     if not info.get("display_name"):
         return _unread(username, f"{seed_type}:{username}")
+    name = info["display_name"]
     mine = {root_id, *(canonical_identity(s.url) for s in own)}
     declared_on = [(_label(seed_type), declared)]
     for page in others:
@@ -177,12 +213,18 @@ def discover_profile(username: str, seed_type: str = "x", *, others: list | tupl
         for c in cands:
             if _read(c) and c.key not in known:
                 facts[c.key] = backlink.facts_for(c.key, c.url)
+        for c in _listing(cands, facts, oracle_ids, name):
+            facts[c.key] = replace(facts[c.key], listed=backlink.listed_on(facts[c.key]))
+        for c in _websites(cands, facts, oracle_ids, name):
+            facts[c.key] = sample_site(c, facts[c.key], oracle_ids, name)
         hop = _one_hop(cands, facts, oracle_ids)
         for c in hop:
             if _read(c) and c.key not in known:
                 facts[c.key] = backlink.facts_for(c.key, c.url)
+        for c in _websites(hop, facts, oracle_ids, name):
+            facts[c.key] = sample_site(c, facts[c.key], oracle_ids, name)
         cands += hop
-    verdicts = verdict.judge(cands, facts, oracle_ids=oracle_ids, known=known)
+    verdicts = verdict.judge(cands, facts, oracle_ids=oracle_ids, known=known, name=name)
 
     counts = {}
     for v in verdicts:
@@ -195,4 +237,5 @@ def discover_profile(username: str, seed_type: str = "x", *, others: list | tupl
 
 
 # This module only discovers accounts; it does not pull content. `register` in
-# `sources/web/discovery.py` records the verdicts; `first_pull.onboard_footprint` pulls them.
+# `sources/web/discovery.py` records the verdicts; `first_pull.onboard_footprint` pulls the
+# Substacks, and a website is saved as a link.

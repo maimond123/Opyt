@@ -1,9 +1,10 @@
 """
 pipeline/oracles/screen.py — the Oracle candidate screen, `oracle(action='screen')`.
 
-Ranks (`ranking`) and returns the pick-your-Oracles payload: the groups the host prints — one per
-source the user's people reach them through, then the people the Oracles' posts name who are in
-none of them — each in rank order and bounded so it fits, plus the two questions to ask. The MCP
+Ranks (`ranking`) and returns the pick-your-Oracles payload: the user's topics from what they saved
+(`saved_topics`), each with its top candidates, then the groups the host prints — one per source
+the user's people reach them through, then the people the Oracles' posts name who are in none of
+them — each in rank order and bounded so it fits, plus the two questions to ask. The MCP
 `oracle` tool hands this to the host, which prints it; the user picks. The host lists plain
 organisations, publications and products in their own last group (`_NOTE`): no model call of
 OPYT's own decides what an account is.
@@ -21,6 +22,7 @@ from __future__ import annotations
 
 from pipeline.oracles import freshness
 from pipeline.oracles import mentions
+from pipeline.oracles import saved_topics
 from pipeline.oracles import windows
 from pipeline.oracles.ranking import (PAPERS, Candidate, known_platforms, rank_candidates,
                                       source_of, source_rank, stronger_source)
@@ -46,11 +48,15 @@ SCREEN_LIMIT_MAX = 80
 PICK_ASK = ("Pick the people you want as Oracles — I'd start with about 5, so you'll see their "
             "content within a few minutes. You can add more any time.")
 
-_NOTE = ("Print the groups exactly as given, in order: each `title`, then one line per "
+_NOTE = ("When `topics` is not empty, print it first under the heading \"Your topics\": name each "
+         "topic in a few plain words from its `words`, and leave out any with no clear subject "
+         "(chatter, politics, one language) without mentioning it. For each topic you keep, one "
+         "line: its name, how many of the user's saves it holds (`items`), and its `people` by "
+         "name. Then print the groups exactly as given, in order: each `title`, then one line per "
          "candidate, `name — reason`, then `+ N more` when `more` is above 0. If a listed account "
          "is plainly an organisation, publication, product or bot rather than one person, move it "
          "to one last group titled \"Organisations, media and projects\"; when unsure, leave it "
-         "where it is. Nothing else: no import summary, no counts, no other groups, no "
+         "where it is. Nothing else: no import summary, no other counts, no other groups, no "
          "explanation of how the list was made, no commentary on any group. Then ask `ask`, and "
          "when `lookback_options.x` is present ask its `ask` as a separate question, and stop. Nobody is selected until the user names "
          "them. Pass the picks' `canonical_id`s to oracle(action='confirm', canonical_ids=[...]) "
@@ -184,6 +190,8 @@ def build_screen(conn, *, limit: int = GROUP_LIMIT, source: str | None = None) -
                     "known_platforms": known}
 
     ranked = rank_candidates(conn)
+    # The topics organise the whole roster, so a `source=` call (more of one group) leaves them out.
+    topics = None if source else saved_topics.topics(_saved_items(conn), ranked)
     times_named, newcomers = split_named(mentions.named_by_oracles(conn), ranked)
     grouped = [] if source == NAMED else group_candidates(
         ranked, source=source_of(source) if source else None)
@@ -199,7 +207,8 @@ def build_screen(conn, *, limit: int = GROUP_LIMIT, source: str | None = None) -
                "more": total - len(cards),
                "source": key}      # what `source=` takes to list this group further
               for key, cards, total in lists]
-    out = {
+    out = {} if topics is None else {"topics": topics}
+    out |= {
         # With `source=` this is the matched total, not the store's. `source` rides beside it so a
         # reader can never mistake a filtered count for the whole roster.
         "total_candidates": sum(total for _, _, total in lists),
@@ -221,6 +230,14 @@ def build_screen(conn, *, limit: int = GROUP_LIMIT, source: str | None = None) -
                      f"query='...')` searches by what they write."),
         }
     return out
+
+
+def _saved_items(conn) -> list[tuple[str | None, str]]:
+    """The user's own saves, most recent first, as `(author entity id, text)`."""
+    return [(r[0], r[1] or "") for r in conn.execute(
+        "SELECT a.who_id, b.text FROM atoms a JOIN bodies b ON b.atom_id = a.atom_id "
+        "WHERE a.entry_mode = 'user-saved' ORDER BY a.when_ts DESC LIMIT ?",
+        (saved_topics.MAX_ITEMS,))]
 
 
 def screen(conn, *, limit: int, source: str | None = None) -> dict:

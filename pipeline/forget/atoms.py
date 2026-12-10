@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 
+from pipeline.kb import paper_text
 from pipeline.kb.writes import write_tx
 
 
 _ATOM_REFERENCES = {
     "atoms": "atom_id = :atom_id",
     "bodies": "atom_id = :atom_id",
-    "frontier_candidates": "atom_id = :atom_id",
     "thread_walks": "atom_id = :atom_id",
 }
 
@@ -40,12 +40,10 @@ def atom(conn, atom_id: str, *, confirm: bool = False, shared: bool = False) -> 
             return out
 
         for table, where in _ATOM_REFERENCES.items():
-            if table == "frontier_candidates":
-                # The row stays: its `materialized` status keeps the candidate from being
-                # admitted again (see `_return_path`). Only the pointer to the atom goes.
-                conn.execute(f"UPDATE {table} SET atom_id = NULL WHERE {where}", params)
-            else:
-                conn.execute(f"DELETE FROM {table} WHERE {where}", params)
+            conn.execute(f"DELETE FROM {table} WHERE {where}", params)
+        # A paper's full text is cached on disk under its atom id; a non-paper has no file.
+        # Deleted inside the transaction: a rollback keeps the atom and loses only the cache.
+        paper_text.drop(atom_id)
         out["status"] = "forgotten"
         return out
 
@@ -106,7 +104,4 @@ def _return_path(row) -> str:
         return ("If its author is still tracked, a due Oracle refresh can restore this atom. "
                 "The rail re-checks on its own schedule; forget(oracle=...) ends that "
                 "subscription.")
-    if row["entry_mode"] == "frontier":
-        return ("Its materialized Frontier candidate stays recorded, so that candidate will "
-                "not be admitted again automatically.")
     return "This source has no automatic re-ingest for this deposit."

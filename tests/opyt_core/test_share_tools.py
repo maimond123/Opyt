@@ -697,7 +697,7 @@ def test_the_whole_kb_preview_says_it_is_the_whole_kb(owner):
 
     pre = owner.t.unshare()
     assert pre["scope"] == "everyone"
-    assert "whole knowledge base" in pre["consent"][0]
+    assert "whole library" in pre["consent"][0]
     assert any("`reader`" in c for c in pre["consent"])
 
 
@@ -798,7 +798,7 @@ def test_an_agent_is_listed_marked_and_cut_off_by_name(owner):
     pre = owner.t.unshare(reader="instinct")
     assert pre["status"] == "preview" and pre["scope"] == "one_reader" and pre["agent"] is True
     assert pre["reader_label"] == "Instinct" and pre["readers_remaining"] == 1
-    assert "can no longer search this knowledge base or change it" in " ".join(pre["consent"])
+    assert "can no longer search this library or change it" in " ".join(pre["consent"])
     assert _holds_a_key(owner, agent), "a preview revokes nothing"
 
     done = owner.t.unshare(reader="Instinct", confirm=True)

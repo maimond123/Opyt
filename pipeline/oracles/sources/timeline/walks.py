@@ -32,9 +32,8 @@ walk: a check is the ordinary refresh moved to the front.
 Nothing here is gated on consent: every confirmed Oracle is kept current; to stop, the user
 removes the Oracle.
 
-Each unit is a fetch and a record. The fetch reads one page and renders it, reading no photo, then
-writes the page, the photos its posts still owe (`footprint_photos`, read on their own loop by
-`x_photos.py`) and the pair's frontier in one transaction: a frontier never claims a page that is
+Each unit is a fetch and a record. The fetch reads one page and renders it, then writes the page
+and the pair's frontier in one transaction: a frontier never claims a page that is
 not stored, and a page with a post that failed to render writes what did and leaves the frontier
 where it was.
 The record reports what the page came to. What a failure costs is the quota loop's: it charges

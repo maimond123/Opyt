@@ -5,9 +5,12 @@ The pipeline (`search_atoms`):
   1. tag pre-filter → the candidate atom set (what_kind/source_type eq + source_tags
      overlap via json_each). The arm then searches only those atoms.
   2. BM25 arm — `bodies_fts MATCH`, one row per atom (its whole body), strongest first.
+     With no query, the recent arm instead: the newest atoms by publication date (`when_ts`).
   3. excerpts — for the returned hits only, the window of each body densest in matches
-     (`excerpt.window`, from FTS5's own `highlight()` positions).
-  → Ranking is pure relevance; there is no trust re-rank.
+     (`excerpt.window`, from FTS5's own `highlight()` positions); with no query, its opening.
+  4. matched — for the returned hits only, which of the query's words each body holds, as the
+     index counts a match (stemming included).
+  → Ranking is pure relevance, or pure recency with no query; there is no trust re-rank.
 
 This module returns routing only (which atom, which span of its body, the pointer), never a
 content claim; asserting what a source says is the host's job after `open()`.
@@ -20,7 +23,7 @@ from dataclasses import dataclass, field
 
 from pipeline.retrieval import excerpt
 from pipeline.retrieval.filters import candidate_atom_ids, count_undated, in_clause
-from pipeline.retrieval.rank import fts_query
+from pipeline.retrieval.rank import fts_query, query_words
 
 
 @dataclass
@@ -39,7 +42,11 @@ class AtomHit:
     description: str | None = None
     snippet: str = ""                            # the excerpt of the body (routing evidence)
     snippet_span: tuple[int, int] | None = None  # (start, end) of `snippet` in the body
-    score: float = 0.0
+    # Which of the query's words (`rank.query_words`) the body holds, and how many words the
+    # query had. None with no query. Rank alone carries no relevance: a hit holding one of four
+    # words still ranks first when nothing holds more.
+    matched: list[str] | None = None
+    of: int | None = None
     # `body_state`/`body_basis` are lifted out of `payload` because they qualify the snippet
     # itself (e.g. a paywall stub), not the source.
     body_state: str | None = None
@@ -59,10 +66,10 @@ class SearchRun:
     `candidates` is None when no filter ran, and 0 when a filter ran and matched nothing."""
     hits: list[AtomHit]
     candidates: int | None              # cleared the pre-filter; None = unfiltered whole store
-    ranked: int                         # atoms the arm scored (pre-truncation)
-    cutoff: dict | None                 # {last_returned, next_best}; None when nothing was cut
-    fts_query: str | None               # the rewritten keyword query; None when nothing ran
-    pool_saturated: bool = False        # the arm hit the over-fetch ceiling
+    ranked: int                         # atoms the arm returned (pre-truncation)
+    fts_query: str | None               # the rewritten keyword query; None when none ran
+    # The arm hit the over-fetch ceiling, so `ranked` is a floor ("at least"), not a total.
+    pool_saturated: bool = False
     # Atoms that cleared every other filter but were dropped for carrying no date; 0 when no date
     # bound was asked for.
     undated_excluded: int = 0
@@ -132,12 +139,37 @@ def atom_bm25_search(conn, query: str, candidates: set[str] | None, k: int) -> l
         "LEFT JOIN entities e ON e.entity_id = a.who_id "
         "WHERE bodies_fts MATCH ?" + frag + " ORDER BY _rank LIMIT ?",
         [fts_query(query), *cand_params, int(k)]).fetchall()
-    out = []
-    for r in rows:
-        hit = _atom_hit(r)
-        hit.score = 1.0 / (1.0 + len(out))   # reciprocal rank: `score` keeps one scale
-        out.append(hit)
-    return out
+    return [_atom_hit(r) for r in rows]
+
+
+def atom_recent_search(conn, candidates: set[str] | None, k: int) -> list[AtomHit]:
+    """The arm with no query: the `k` atoms published most recently (`when_ts`), newest first.
+    Ties go by `atom_id`, so a deeper page continues the same order. The hits carry no excerpt
+    yet (`fill_openings`)."""
+    frag, cand_params = in_clause(candidates, "a")
+    rows = conn.execute(
+        "SELECT a.*, e.name AS _who_name, b.body_id AS _bid FROM atoms a "
+        "LEFT JOIN bodies b ON b.atom_id = a.atom_id "
+        "LEFT JOIN entities e ON e.entity_id = a.who_id "
+        "WHERE 1=1" + frag + " ORDER BY a.when_ts DESC, a.atom_id LIMIT ?",
+        [*cand_params, int(k)]).fetchall()
+    return [_atom_hit(r) for r in rows]
+
+
+def fill_openings(conn, hits: list[AtomHit], *, width: int = excerpt.WIDTH) -> None:
+    """Set each hit's `snippet` and `snippet_span` to the first `width` characters of its item's
+    own text (`excerpt.opening`): with no query there are no matches to place a window on."""
+    ids = [h.body_id for h in hits if h.body_id is not None]
+    if not ids:
+        return
+    ph = ",".join("?" for _ in ids)
+    # The front matter's length varies, so the opening is cut from the whole body.
+    texts = dict(conn.execute(
+        f"SELECT body_id, text FROM bodies WHERE body_id IN ({ph})", ids).fetchall())
+    for h in hits:
+        if h.body_id in texts:
+            h.snippet, start, end = excerpt.opening(texts[h.body_id], width)
+            h.snippet_span = (start, end)
 
 
 def fill_excerpts(conn, query: str, hits: list[AtomHit], *,
@@ -159,12 +191,31 @@ def fill_excerpts(conn, query: str, hits: list[AtomHit], *,
             h.snippet_span = (start, end)
 
 
-def search_atoms(conn, query: str, *, tags: list[str] | None = None,
+def fill_matched(conn, query: str, hits: list[AtomHit]) -> None:
+    """Set each hit's `matched` to the query's words its body holds, and `of` to how many words
+    the query has. One indexed lookup per word over these hits' bodies only, so a word counts
+    as held exactly when the search would match it (stemming included)."""
+    words = query_words(query)
+    ids = [h.body_id for h in hits if h.body_id is not None]
+    held: dict[int, set[str]] = {i: set() for i in ids}
+    ph = ",".join("?" for _ in ids)
+    for w in words if ids else []:
+        for (rowid,) in conn.execute(
+                f"SELECT rowid FROM bodies_fts WHERE bodies_fts MATCH ? AND rowid IN ({ph})",
+                [f'"{w}"', *ids]):
+            held[rowid].add(w)
+    for h in hits:
+        mine = held.get(h.body_id, set())
+        h.matched, h.of = [w for w in words if w in mine], len(words)
+
+
+def search_atoms(conn, query: str | None, *, tags: list[str] | None = None,
                  what_kind: str | None = None, source_type: str | None = None,
                  who_id: str | list[str] | None = None, date_from: str | None = None,
                  date_to: str | None = None, entry_mode: str | list[str] | None = None,
                  k: int = 8) -> SearchRun:
     """The search entry: filter → the keyword arm → top-k with excerpts, on pure relevance.
+    With `query` None, the recent arm instead: top-k by publication date, newest first.
 
     `date_from`/`date_to` are already-normalized `YYYY-MM-DD` bounds (see `date_bound`).
     `entry_mode` is an allow-list on how the atom arrived; `list(schema.HUMAN_ATTESTED)` is the
@@ -178,21 +229,23 @@ def search_atoms(conn, query: str, *, tags: list[str] | None = None,
                if (date_from or date_to) else 0)
     if cand is not None and not cand:
         # Nothing runs, so the keyword rewrite is absent rather than empty.
-        return SearchRun(hits=[], candidates=0, ranked=0, cutoff=None, fts_query=None,
+        return SearchRun(hits=[], candidates=0, ranked=0, fts_query=None,
                          undated_excluded=undated)
 
-    pool = max(k * 5, 40)   # over-fetch, so `ranked` and the cutoff say what lay past k
-    ranked = atom_bm25_search(conn, query, cand, pool)
-    hits = ranked[:k]
-    fill_excerpts(conn, query, hits)
+    pool = max(k * 5, 40)   # over-fetch, so `ranked` says what lay past k
+    if query is None:
+        ranked = atom_recent_search(conn, cand, pool)
+        hits = ranked[:k]
+        fill_openings(conn, hits)
+    else:
+        ranked = atom_bm25_search(conn, query, cand, pool)
+        hits = ranked[:k]
+        fill_excerpts(conn, query, hits)
+        fill_matched(conn, query, hits)
 
-    # The scores either side of the `[:k]` cut: whether it landed mid-cluster or on a cliff.
-    cutoff = None
-    if k > 0 and len(ranked) > k:
-        cutoff = {"last_returned": round(ranked[k - 1].score, 4),
-                  "next_best": round(ranked[k].score, 4)}
     return SearchRun(
         hits=hits, candidates=None if cand is None else len(cand), ranked=len(ranked),
-        cutoff=cutoff, fts_query=fts_query(query), pool_saturated=len(ranked) >= pool,
+        fts_query=None if query is None else fts_query(query),
+        pool_saturated=len(ranked) >= pool,
         undated_excluded=undated,
     )

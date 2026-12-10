@@ -53,7 +53,7 @@ def run(confirm: bool, as_name: str | None, for_whom: str | None, to: str) -> di
     if acct.token is None:
         if not as_name:
             return {"status": "needs_name",
-                    "message": "ask the user what to call their knowledge base — their name "
+                    "message": "ask the user what to call their library — their name "
                                "or handle — and pass it as `as_name`. Everyone they share "
                                "with sees it as the name to search under."}
         try:
@@ -111,7 +111,7 @@ def _preview(acct: account.Account, to: str) -> dict:
     # The user's own claude.ai can be connected before the library holds anything: it fills.
     if not agg.get("total") and to != CONNECTOR:
         return {"status": "empty",
-                "message": "this knowledge base has no atoms yet, so there is nothing to "
+                "message": "this library has no atoms yet, so there is nothing to "
                            "share. Run `onboard` or save something first."}
     oldest, newest = _corpus_span()
     return {
@@ -128,14 +128,14 @@ def _preview(acct: account.Account, to: str) -> dict:
         **({"who_is_it_for": _WHO} if to == PERSON else {}),
         "consent": [
             f"All {agg['total']} atoms would be uploaded to {acct.url} and served from there. "
-            f"There is no way to share part of a knowledge base.",
+            f"There is no way to share part of a library.",
             *({AGENT: agent_invite.CONSENT, CONNECTOR: link.CONSENT}.get(to) or [
                 "Anyone you send a link to keeps access until you revoke it — it is standing "
                 "access, not a one-time copy."]),
             "Your shared copy updates itself every hour while this Mac is awake. To "
             "update it right away, say \"update my shared library\".",
             "`unshare` cuts every reader and deletes everything the service holds for this "
-            "knowledge base.",
+            "library.",
         ],
     }
 

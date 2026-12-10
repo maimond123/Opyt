@@ -37,8 +37,9 @@ def fulltext_pdf_urls(paper: dict) -> list[str]:
     """The ordered list of open PDF urls to try, most-reliable first: arXiv's fully-open mirror,
     then `openAccessPdf`. Paywalled publisher PDFs are deliberately absent.
 
-    `openAccessPdf` is whatever the Paper carries: S2's when S2 answered, the finder's when it did
-    not (`paper_from_url(known=…)`), which is how OpenAlex-only works get a body."""
+    `openAccessPdf` is whatever the Paper carries: S2's when S2 answered, OpenAlex's when it did
+    not (`lookup.openalex_metadata`, or the OpenAlex archive's own record), which is how
+    OpenAlex-only works get a body."""
     urls: list[str] = []
     ext = paper.get("externalIds") or {}
     arxiv = ext.get("ArXiv")

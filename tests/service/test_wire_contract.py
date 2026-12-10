@@ -24,6 +24,52 @@ Recaptured on 2026-10-14 for reader view's answer, which David asked for ("do 2 
 too"): the page body and the agent's reader view body gained an optional `answer`, which `openapi`
 lists, and the reader view's `made` message gained a sentence telling the host not to also make
 an artifact (docs/plans/2026-10-14-reader-view-answer.md). No other case changed.
+Recaptured on 2026-11-16 for hosted pages no longer expiring, which David ruled
+(docs/plans/2026-11-16-reader-views-local-first.md, Phase 1): `POST /v1/pages` no longer answers
+`days`, and the reader view's `made` and `deleted` messages no longer speak of expiry. No other case
+changed.
+Recaptured on 2026-12-06 for one way to add an Oracle, which David ruled
+(docs/plans/2026-12-06-one-way-to-add-an-oracle.md): `POST /v1/library/add_oracle` and its case
+are deleted, and `POST /v1/library/oracle` is added with two cases (a confirm left for later, a
+screen with no Mac on the line), which `openapi` lists. No other case changed.
+Recaptured on 2026-12-06 for reader views holding no model-written text, which David ruled
+(docs/plans/2026-12-06-reader-view-sources-only.md): the page body and the agent's reader view body
+lost `title`, `note` and `answer`, which `openapi` lists. A client that still sends them is not
+refused; they are dropped. No other case changed.
+Recaptured on 2026-12-06 for deleting the HTTP feed, which David ruled
+(docs/plans/2026-12-06-after-watch-cleanup.md): `GET /v1/kb/{owner}/feed` and its two cases are
+gone and `feed_gone` pins its 404, which `openapi` no longer lists. The read refusals and the
+agent key's two read cases now go to `POST /v1/kb/{owner}/aggregate`, the read that needs no
+body; `read_agent_token` answers aggregate's envelope where it answered the feed's. No other
+case changed.
+Recaptured on 2026-12-07 for folding `POST /v1/kb/{owner}/aggregate` into the search route's count
+mode, which David ruled (docs/plans/2026-12-06-after-watch-cleanup.md): the search body gained
+`count`, which `openapi` lists, the aggregate route is gone (`aggregate_gone` pins its 404), and
+`aggregate` is now `search` with `count`. The read refusals and the agent key's read cases moved
+to that count; their answers are unchanged. A search that mixes the modes is a 400
+(`search_count_with_query`).
+Recaptured on 2026-12-07 for search hits saying what they matched
+(docs/plans/2026-12-07-search-matches-all-words.md; Claude's choice after the measurement there,
+for David to overrule): a hit's `score` is replaced by `matched` and `of`, `trace.cutoff` is gone,
+and `results_truncated` gained `at_least` and says "items that matched" where it said "atoms that
+scored". Only the three search cases changed.
+Recaptured again on 2026-12-07 for deleting topic finds from search, which David ruled (same
+plan): the three search answers lost `frontier_atoms`. No other case changed.
+Recaptured on 2026-12-07 for a change to the user's people left for the Mac naming who and when
+the Mac was last on, which David ruled (docs/plans/2026-12-06-oracle-follow-ups.md): the
+`library_oracle_later` case's message. No other case changed.
+Recaptured on 2026-12-07 for answers that fit the client, which David ruled
+(docs/plans/2026-12-07-answers-fit-the-client.md, pick C1): an `open` answer carries `body_state`
+and `body_basis` ahead of `raw`, and a part of a text leads with a `part` sentence. Only the two
+open cases changed; the search cases, sent with no `offset`, are answered as before.
+Recaptured on 2026-12-07 for reader views getting the host's title and summary back, which David
+ruled (docs/plans/2026-12-07-reader-view-title-and-summary-back.md): the page body and the agent's
+reader view body gained `title`, `note` and `answer` again, which `openapi` lists. A body without
+them, as a Mac on 0.1.0a13 sends, is still taken. No other case changed.
+Recaptured on 2026-12-08 for linked posts not ranking their authors, which David ruled
+(docs/plans/2026-12-07-linked-posts-dont-rank-authors.md): `top_entities` counts only `user-saved`
+and `oracle-footprint` items, so the three count answers lost `x:user:2`, whose one item is
+`author_referenced`. `total` and the other counts are unchanged. No other case changed.
 
 Only values that differ on every run are normalised: bearer tokens and grant codes (`<secret>`),
 token hashes and file digests (`<sha256>`), timestamps (`<time>`), keys `register` assigns
@@ -121,29 +167,38 @@ def test_open(svc):
                                            json={"atom_id": "nope:1"}))
 
 
-def test_aggregate(svc):
-    _check("aggregate", svc.client.post(f"/v1/kb/{svc.owner}/aggregate",
-                                        headers=svc.reader_hdr, json={"as_kb": "x"}))
+def test_count(svc):
+    _check("aggregate", svc.client.post(f"/v1/kb/{svc.owner}/search",
+                                        headers=svc.reader_hdr, json={"count": True, "as_kb": "x"}))
+    _check("search_count_with_query", svc.client.post(
+        f"/v1/kb/{svc.owner}/search", headers=svc.reader_hdr,
+        json={"count": True, "query": "agent"}))
 
 
-def test_feed(svc):
-    _check("feed", svc.client.get(f"/v1/kb/{svc.owner}/feed", headers=svc.reader_hdr,
-                                  params={"limit": 3, "as_kb": "x"}))
-    _check("feed_bad_date", svc.client.get(f"/v1/kb/{svc.owner}/feed", headers=svc.reader_hdr,
-                                           params={"date_from": "yesterday"}))
+def test_the_aggregate_route_is_gone(svc):
+    """Folded into search's count 2026-12-07: a client still calling it gets a 404."""
+    _check("aggregate_gone", svc.client.post(f"/v1/kb/{svc.owner}/aggregate",
+                                             headers=svc.reader_hdr, json={}))
+
+
+def test_the_feed_is_gone(svc):
+    """The HTTP feed was deleted 2026-12-06: a client still polling it gets a 404."""
+    _check("feed_gone", svc.client.get(f"/v1/kb/{svc.owner}/feed", headers=svc.reader_hdr))
 
 
 # ── who may read ─────────────────────────────────────────────────────────────────
 
 def test_read_refusals(svc):
-    path = f"/v1/kb/{svc.owner}/feed"
-    _check("read_no_token", svc.client.get(path))
-    _check("read_not_bearer", svc.client.get(path, headers={"Authorization": "Basic x"}))
-    _check("read_unknown_token", svc.client.get(path, headers=_bearer("not-a-token")))
-    _check("read_owner_token", svc.client.get(path, headers=svc.owner_hdr))
+    path, count = f"/v1/kb/{svc.owner}/search", {"count": True}
+    _check("read_no_token", svc.client.post(path, json=count))
+    _check("read_not_bearer", svc.client.post(path, json=count,
+                                              headers={"Authorization": "Basic x"}))
+    _check("read_unknown_token", svc.client.post(path, json=count,
+                                                 headers=_bearer("not-a-token")))
+    _check("read_owner_token", svc.client.post(path, json=count, headers=svc.owner_hdr))
     me, reader = _stranger(svc)
-    _check("read_other_kb", svc.client.get(f"/v1/kb/{me['owner']}/feed",
-                                           headers=svc.reader_hdr), keys=[me["owner"]])
+    _check("read_other_kb", svc.client.post(f"/v1/kb/{me['owner']}/search", json={"count": True},
+                                            headers=svc.reader_hdr), keys=[me["owner"]])
     _check("read_not_arrived", svc.client.post(f"/v1/kb/{me['owner']}/search",
                                                headers=_bearer(reader["token"]),
                                                json={"query": "agent"}), keys=[me["owner"]])
@@ -247,9 +302,11 @@ def test_agent_key(svc):
     """An agent key reads its own library and no other, is refused where an owner token is
     needed, and is listed with its role."""
     hdr = _bearer(agent_key(svc))
-    _check("read_agent_token", svc.client.get(f"/v1/kb/{svc.owner}/feed", headers=hdr))
+    _check("read_agent_token", svc.client.post(f"/v1/kb/{svc.owner}/search", json={"count": True},
+                                               headers=hdr))
     me, _reader = _stranger(svc)
-    _check("read_agent_other_kb", svc.client.get(f"/v1/kb/{me['owner']}/feed", headers=hdr),
+    _check("read_agent_other_kb", svc.client.post(f"/v1/kb/{me['owner']}/search",
+                                                  json={"count": True}, headers=hdr),
            keys=[me["owner"]])
     _check("grant_agent_token", svc.client.post("/v1/grant", headers=hdr, json={}))
     _check("upload_agent_token", svc.client.post(f"/v1/upload/{svc.owner}", headers=hdr,
@@ -353,8 +410,9 @@ def test_library_routes(svc):
     _check("library_forget_preview", post("forget", {"atom_id": "x:1"}))
     _check("library_hopper_later", post("hopper", {"reference": "https://example.com/a"}))
     _check("library_forget_later", post("forget", {"atom_id": "x:1", "confirm": True}))
-    _check("library_watch_unavailable", post("watch", {"action": "list"}))
-    _check("library_add_oracle_later", post("add_oracle", {"reference": "@karpathy"}))
+    _check("library_oracle_later", post("oracle", {"action": "confirm",
+                                                    "add_handles": ["@karpathy"]}))
+    _check("library_oracle_unavailable", post("oracle", {"action": "screen"}))
 
 
 # ── the public numbers ───────────────────────────────────────────────────────────

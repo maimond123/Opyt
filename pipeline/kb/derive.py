@@ -7,6 +7,7 @@ state and is safe to surface in `aggregate`.
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from datetime import datetime
@@ -52,7 +53,9 @@ def derive_x(norm: dict) -> dict:
     hashtags = [h.get("text", "") for h in entities.get("hashtags", [])]
     mentions = [m.get("screen_name", "") for m in entities.get("user_mentions", [])]
 
-    text = (norm.get("text") or "").replace("\n", " ").strip()
+    # X escapes &, < and > in a post's text. The snapshot keeps them escaped, since it is markdown
+    # that may hold HTML; the description is plain text, so it is decoded.
+    text = html.unescape(norm.get("text") or "").replace("\n", " ").strip()
     date = _day(norm.get("createdAt", ""))
     desc = f"@{username} ({name}) · {text[:120]} · {date}".strip(" ·")
 

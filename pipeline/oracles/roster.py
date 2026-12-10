@@ -47,10 +47,16 @@ def heads(conn: sqlite3.Connection) -> set[str]:
 
 
 def oracle_row(conn: sqlite3.Connection, canonical_id: str):
-    """The roster row of this person, under any anchor of their current cluster, or None."""
-    head = schema.current_canonical(conn, canonical_id)
-    return next((o for o in list_oracles(conn)
-                 if schema.current_canonical(conn, o["canonical_id"]) == head), None)
+    """The roster row of this person, under any anchor of their current cluster, or None: the
+    newest, as `list_oracles` orders them. Two queries, whatever the roster's size: the sources
+    ask this of every item they hold, and folding each roster row in Python cost 600,000
+    statements in one 93-second scrapers run."""
+    return conn.execute(
+        "SELECT o.canonical_id, o.name, o.source, o.confirmed_at, o.paused "
+        "FROM oracles o LEFT JOIN entities e ON e.entity_id = o.canonical_id "
+        "WHERE COALESCE(e.canonical_id, e.entity_id, o.canonical_id) = ? "
+        "ORDER BY o.confirmed_at DESC, o.canonical_id LIMIT 1",
+        (schema.current_canonical(conn, canonical_id),)).fetchone()
 
 
 def on_roster(conn: sqlite3.Connection, canonical_id: str) -> bool:

@@ -36,12 +36,6 @@ def test_resolver_itself_honors_opyt_config(sentinel_config):
     assert config.config_path() == sentinel_config
 
 
-def test_pipeline_utils_load_yaml_config_honors_resolver(sentinel_config):
-    from pipeline.ingestion import utils
-    cfg = utils.load_yaml_config()
-    assert cfg["vault"]["vault_path"] == SENTINEL_VAULT
-
-
 def test_statepaths_resolve_honors_resolver(sentinel_config, monkeypatch):
     """resolve() reads no VALUE out of the file (no parsed field has a reader), so resolver-honoring shows only in the existence gate: it must
     succeed when $OPYT_CONFIG's file exists and raise when it doesn't."""

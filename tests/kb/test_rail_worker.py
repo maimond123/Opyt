@@ -12,7 +12,7 @@ from pipeline.worker.job_queue import RailJobStore
 from pipeline.worker.supervisor import RailWorker
 from pipeline.worker import registry
 from pipeline.worker.failure_run import FailureRun
-from pipeline.worker.registry import HOURLY, LINE, RAILS, SCRAPERS, RailSpec
+from pipeline.worker.registry import HOURLY, LINE, PAGES, RAILS, SCRAPERS, RailSpec
 
 
 def _wait_and_reap(worker: RailWorker) -> None:
@@ -57,16 +57,17 @@ _OFF_CADENCE = {
     # The scrapers' process writes its own next start when it exits; its cadence is only the
     # safety net under that (`quota_loop.process.SAFETY_NET_S`).
     SCRAPERS: registry.QUARTER_HOURLY,
+    # The Mac's copy of the reader views: one short pass every six hours.
+    PAGES: 6 * registry.HOURLY,
 }
 
 
 def test_registry_is_the_fixed_set_of_jobs_each_launched_through_the_one_child_entry_point():
-    """The registry holds exactly the scrapers and the line; the scrapers' process does the work
-    of every other job. Every job runs its `run_*` through `child`.
+    """The registry holds exactly the scrapers, the line and the pages; the scrapers' process does
+    the work of every other job. Every job runs its `run_*` through `child`.
 
-    The line is the one job that runs beside the others, because it stays up for as long as the
-    worker does."""
-    assert set(RAILS) == {SCRAPERS, LINE}
+    The line runs beside the others, because it stays up for as long as the worker does."""
+    assert set(RAILS) == {SCRAPERS, LINE, PAGES}
     for name, cadence in _OFF_CADENCE.items():
         assert RAILS[name].cadence == cadence
     assert all(spec.cadence == HOURLY for name, spec in RAILS.items()
@@ -74,6 +75,7 @@ def test_registry_is_the_fixed_set_of_jobs_each_launched_through_the_one_child_e
     for name, run in {
         SCRAPERS: "pipeline.background:run",
         LINE: "mcp_server.line:run",
+        PAGES: "pipeline.sharing.page_snapshot:run",
     }.items():
         assert RAILS[name].command[:3] == ("-m", "pipeline.worker.child", run)
     assert [name for name, spec in RAILS.items() if spec.beside] == [LINE]

@@ -2,7 +2,7 @@
 pipeline/config.py — user-home state paths, gated on setup having run.
 
 ConfigNotFoundError is how a caller learns setup never ran. Settings values are read through
-`opyt_core.config.settings()` or `pipeline.ingestion.utils.load_yaml_config()`, not this class.
+`opyt_core.config.settings()`, not this class.
 """
 
 from __future__ import annotations

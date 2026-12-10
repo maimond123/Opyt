@@ -29,7 +29,10 @@ def register_onboard_tools(mcp) -> None:
         — or `skip` and look around first.
 
         There is nothing else to ask. Connecting X or Substack also imports the posts the user
-        saved there, and OPYT keeps everything current in the background.
+        saved there, and OPYT keeps everything current in the background. Right after a
+        platform connects, OPYT reads who the user follows there, which takes a minute or two: a
+        call made meanwhile waits for it (up to 40 s), and if its answer says to call again,
+        call `onboard()` again at once.
 
         Arguments are decisions, never credentials:
           • `source` — one of `x` | `substack` | `research` | `blog` | `skip`, and the roots

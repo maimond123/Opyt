@@ -17,10 +17,11 @@ from datetime import datetime, timezone
 from functools import partial
 from urllib.parse import parse_qsl, urlencode, urlparse
 
-from . import derive, schema, vision
+from . import derive, schema
+from .image_reads import splice_markdown_images
 from .ingest_common import (BASIS_ASSUMED, BODY_COMPLETE, FETCH_OK,
                             FETCH_UNDETERMINED, body_fields, classify_fetch,
-                            promote_atom, changed_hash, store_atom)
+                            changed_hash, store_atom)
 
 # Tracking/analytics query params, not post identity. Stripped in `canon_post_url` so an
 # RSS-sourced URL (which bolts on `?utm_*`) and a clean hub-harvested URL for the same post mint
@@ -137,10 +138,10 @@ def _resolve_post_date(htmldate_date: str, url: str, lastmod: str,
     return "", "unknown"
 
 
-# ── The paid per-article stages, shared by the crawl and by a single hand-dumped url ──────────
+# ── The per-article render stages, shared by the crawl and by a single hand-dumped url ──────────
 # Shared by Hopper's single-article path and the crawl so both get identical treatment. One
-# ordering constraint, load-bearing for every caller: the VLM pass runs before `changed_hash`
-# — a description added after the hash never reaches the indexed surface.
+# ordering constraint, load-bearing for every caller: stored image reads splice in before
+# `changed_hash`, so a re-pulled article hashes as it was stored.
 
 def _stage(timer, name):
     """`timer.stage(name)`, or a no-op when the caller keeps no timer. A single dumped article has
@@ -181,12 +182,10 @@ def build_article_atom(article: dict, *, url: str, atom_id: str, blog_url: str, 
 
     md = _article_to_markdown(article, author=author, author_name=author_name or author)
 
-    # Chart-read inline images so charts become searchable text (only on a page someone chose —
-    # `vision._PAGE_IMAGES_READ`); `base_url=url` resolves a self-hosted blog's relative image refs.
-    with _stage(timer, "vlm"):      # per-post (one post fans out to several reads)
-        md, _ = vision.enrich_markdown_images(md, img_cache if img_cache is not None else {},
-                                              entry_mode=entry_mode,
-                                              context=article.get("title") or "", base_url=url)
+    # Stored chart reads (`image_reads`); `base_url=url` resolves a self-hosted blog's relative
+    # image refs.
+    md = splice_markdown_images(md, img_cache if img_cache is not None else {},
+                                entry_mode=entry_mode, base_url=url)
     # Safe from a pool thread: a dict `.get` is atomic, and `seen` is the real ledger, which gives
     # idempotency.
     raw_hash = changed_hash(atom_id, md, seen)
@@ -305,7 +304,6 @@ def article_atom_from_url(conn: sqlite3.Connection, url: str, *,
     if status == "ready" and atom_id in seen:
         status = "present"
     if status in ("present", "unchanged"):
-        promote_atom(conn, atom_id, entry_mode)     # human-initiated presence hit → attestation
         return "present", atom_id
     if status != "ready":
         return status, None

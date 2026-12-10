@@ -285,9 +285,20 @@ def test_an_outcome_nobody_waited_for_is_handed_to_the_next_answer_once(lib):
     assert line.untold(lib.owner) == [{"tool": "hopper", "args": LINK, "state": line.DONE,
                                        "answer": {"status": "saved"}}]
     assert line.untold(lib.owner) == []
-    (shown,) = line.recent(lib.owner)
+    (shown,) = line.recent(lib.owner, ("hopper",))
     assert shown["state"] == line.DONE and shown["answer"] == {"status": "saved"}, \
         "telling it does not remove it"
+
+
+def test_recent_counts_only_the_tools_asked_for_so_reads_never_crowd_out_changes(lib):
+    now = time.time()
+    line._ask(lib.owner, "hopper", LINK, now - 60, now - 60)
+    for i in range(12):                        # a dozen searches since the save
+        line._ask(lib.owner, "look", {"names": [f"n{i}"]}, now - 30 + i, now - 30 + i)
+
+    (shown,) = line.recent(lib.owner, ("hopper",))
+    assert shown["tool"] == "hopper"
+    assert len(line.recent(lib.owner, ("hopper", "look"))) == 10, "the limit still holds"
 
 
 def test_a_call_with_nothing_to_do_later_is_not_left_for_a_mac_that_is_not_there(lib):

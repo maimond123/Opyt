@@ -39,29 +39,26 @@ def test_a_used_feature_needs_twice_its_bar():
 def test_offers_rotate_by_offer_whatever_the_subject():
     """Keyed on the subject too, the circle offer won all ten searches of a run, and the
     host, keeping each offer to once a conversation, would have shown nothing after the first."""
-    menu = [_offer("circle", 9), _offer("topic", 20, bar=10), _offer("people", 9)]
+    menu = [_offer("circle", 9), _offer("map", 60, bar=50), _offer("people", 9)]
     assert offers.pick(menu, None, History()).name == "circle"
-    assert offers.pick(menu, None, History(shown=("circle",))).name == "topic"
-    assert offers.pick(menu, None, History(shown=("circle", "topic"))).name == "people"
+    assert offers.pick(menu, None, History(shown=("circle",))).name == "map"
+    assert offers.pick(menu, None, History(shown=("circle", "map"))).name == "people"
     assert offers.pick(menu, None,
-                       History(shown=("topic", "people", "circle"))).name == "topic"
+                       History(shown=("map", "people", "circle"))).name == "map"
     assert offers.pick([_offer("circle", 9)], None, History(shown=("circle",))) is None
 
 
 def test_no_offer_leads_to_what_the_call_is_already_doing():
-    menu = [_offer("circle", 9), _offer("topic", 9)]
-    assert offers.pick(menu, "circle", History()).name == "topic"
+    menu = [_offer("circle", 9), _offer("people", 9)]
+    assert offers.pick(menu, "circle", History()).name == "people"
 
 
 @pytest.mark.parametrize("tool, args, feature", [
-    ("watch", {"action": "create"}, "topic"),
-    ("watch", {"action": "checked"}, "topic"),
+    ("watch", {"action": "create"}, None),               # retired 2026-12-06
     ("oracle", {"action": "candidates", "query": "q", "oracle": None}, "circle"),
     ("oracle", {"action": "candidates", "query": None, "oracle": "imas"}, "engages"),
     ("oracle", {"action": "confirm"}, "people"),
     ("oracle", {"action": "map"}, "map"),
-    ("add_oracle", {"confirm": True}, "people"),
-    ("add_oracle", {"confirm": False}, None),
     ("hopper", {"confirm": True}, None),
     ("search", {"query": "q"}, None),
     ("reader_view", {"atom_ids": ["x:1"]}, "reader_view"),
@@ -73,9 +70,9 @@ def test_the_feature_a_call_uses(tool, args, feature):
 # ── the menus: what fits each answer ──────────────────────────────────────
 
 def test_a_search_leads_with_what_the_people_you_read_think():
-    facts = Facts(subject="rollups", items=30, people=12)
+    facts = Facts(subject="rollups", people=12)
     names = [o.name for o in offers.menu(Call("search", {"query": "rollups"}), facts)]
-    assert names == ["circle", "topic", "people", "reader_view"]
+    assert names == ["circle", "people", "reader_view"]
     assert offers.pick(offers.menu(Call("search", {}), facts), None, History()).say.startswith(
         "12 people you read have posted about rollups")
 
@@ -96,7 +93,7 @@ def test_reader_view_rides_every_search_of_an_answer_when_no_other_offer_is_due(
     the offer never reached the answer it was for (six searches
     behind one answer, none carrying it)."""
     search = Call("search", {"query": "value capture labs margins"})
-    just_shown = History(shown=("people", "topic", "reader_view"))
+    just_shown = History(shown=("people", "reader_view"))
     assert offers.pick(offers.menu(search, Facts(subject="value capture", hits=6)), None,
                        just_shown).name == "reader_view"
     # A subject offer that is due still takes the turn, and no other offer repeats.
@@ -105,27 +102,13 @@ def test_reader_view_rides_every_search_of_an_answer_when_no_other_offer_is_due(
     assert offers.pick([_offer("circle", 9)], None, History(shown=("circle",))) is None
 
 
-def test_a_subject_a_followed_topic_already_covers_is_not_offered_one():
-    facts = Facts(subject="Rollups", items=30, followed=frozenset({"rollups"}))
-    [topic] = [o for o in offers.menu(Call("search", {}), facts) if o.name == "topic"]
-    assert topic.measure == 0
-
-
-def test_a_subject_with_too_little_on_it_is_not_offered_a_topic():
-    few = Facts(subject="rollups", items=9)
-    assert offers.pick([o for o in offers.menu(Call("search", {}), few)
-                        if o.name == "topic"], None, History()) is None
-
-
-def test_a_store_that_follows_no_topic_is_offered_one_and_then_people():
-    """A thin store and a deep one get the same offer: a topic's watches find what is not there
-    yet, and its words catch what the user's people post on it."""
-    thin = offers.pick(offers.store_offers(Facts(items=4)), None, History())
-    deep = offers.pick(offers.store_offers(Facts(items=400)), None, History())
-    following = offers.pick(offers.store_offers(Facts(items=400, followed=frozenset({"x"}),
-                                                      waiting=30)), None, History())
-    assert (thin.name, deep.name, following.name) == ("topic", "topic", "people")
-    assert "watch(action='preview')" in deep.if_yes
+def test_the_store_offers_people_to_pick_then_the_map_and_never_a_topic():
+    """Following a topic is the model's own job since 2026-12-06 (`look` on its client's
+    schedule), so no offer leads to it."""
+    menu = offers.store_offers(Facts(waiting=30, people=60))
+    assert [o.name for o in menu] == ["people", "map"]
+    assert offers.pick(menu, None, History()).name == "people"
+    assert not any("watch" in o.if_yes or "topic" in o.say for o in menu)
 
 
 def test_an_oracles_post_offers_who_they_engage_with_and_anyone_elses_offers_them_as_one():
@@ -149,9 +132,9 @@ def test_the_screen_offers_the_map_then_who_an_oracle_engages_with_then_the_circ
 
 
 def test_the_map_is_offered_only_once_enough_people_are_sampled():
-    menu = offers.store_offers(Facts(followed=frozenset({"x"}), people=49))
+    menu = offers.store_offers(Facts(people=49))
     assert offers.pick(menu, None, History()) is None
-    menu = offers.store_offers(Facts(followed=frozenset({"x"}), people=50))
+    menu = offers.store_offers(Facts(people=50))
     assert offers.pick(menu, None, History()).if_yes == "oracle(action='map')"
 
 
@@ -165,7 +148,6 @@ def test_a_subject_counts_only_where_it_appears_as_a_phrase(kb_home):
           trusted=[("x:user:1", "rollup proofs are cheap"), ("x:user:2", "proofs for a rollup"),
                    ("x:user:3", "zero knowledge proofs")],
           probe=[("x:user:4", "rollup proofs again"), ("x:user:5", "a rollup and its proofs")])
-    assert corpus_census.subject_count(conn, "rollup proofs") == 1
     assert probe_store.count_people_matching(conn, fts_phrase("rollup proofs")) == 1
     assert corpus_census.saved_count(conn, ["x:user:1", "x:user:2"]) == 0
     conn.close()
@@ -175,28 +157,29 @@ def test_a_search_of_only_common_words_offers_nothing(kb_home):
     """A host listed one person's posts by searching "the", and the
     answer offered to read "the" end to end (962 items). Common words name no subject."""
     conn = schema.connect()
-    _seed(conn, trusted=[(f"x:user:{i}", f"the rollup proof number {i}") for i in range(12)])
+    _seed(conn, trusted=[(f"x:user:{i}", f"the rollup proof number {i}") for i in range(12)],
+          probe=[(f"x:user:{i}", f"the rollup take {i}") for i in range(20, 26)])
     assert offers.offer(conn, Call("search", {"query": "the"}), {}) is None
     assert offers.offer(conn, Call("search", {"query": "of the"}), {}) is None
     made = offers.offer(conn, Call("search", {"query": "the rollup"}), {})
-    assert made["say"].startswith("You have 12 items on the rollup")
+    assert made["say"].startswith("6 people you read have posted about the rollup")
     conn.close()
 
 
 # ── the seam: use is stamped on every call, and the history survives the call ──
 
 def test_every_call_stamps_its_feature_even_one_that_carries_no_offer(kb_home):
-    riders.attach(Call("add_oracle", {"confirm": True}), {"status": "added"})
-    riders.attach(Call("watch", {"action": "create"}), {"status": "ok"})
-    assert offers._read_history().used == {"people", "topic"}
+    riders.attach(Call("oracle", {"action": "confirm"}), {"error": "confirm needs ids"})
+    riders.attach(Call("reader_view", {"atom_ids": ["x:1"]}), {"status": "ok"})
+    assert offers._read_history().used == {"people", "reader_view"}
 
 
 def test_a_handed_over_offer_is_stamped_so_the_next_answer_rotates(kb_home):
-    facts_menu = offers.store_offers(Facts(items=400, waiting=30))
+    facts_menu = offers.store_offers(Facts(waiting=30, people=60))
     first = offers._hand_over(offers.pick(facts_menu, None, offers._read_history()),
                               offers._read_history())
     second = offers.pick(facts_menu, None, offers._read_history())
-    assert first["say"].startswith("You don't follow any topic yet") and second.name == "people"
+    assert first["say"].startswith("30 people you follow") and second.name == "map"
     assert set(first) == {"say", "if_yes", "host_note"}
 
 
@@ -230,7 +213,6 @@ def test_a_pushed_offer_tells_the_host_to_say_it_on_its_first_three_turns(kb_hom
 # ── which answers may carry one ───────────────────────────────
 
 @pytest.mark.parametrize("call, answer", [
-    (Call("add_oracle", {"confirm": True}), {"status": "added"}),
     (Call("forget", {}), {"forgotten": 1}),
     (Call("share", {}), {}),
     (Call("oracle", {"action": "confirm"}), {"confirmed": [{"canonical_id": "a"}]}),
@@ -240,8 +222,6 @@ def test_a_pushed_offer_tells_the_host_to_say_it_on_its_first_three_turns(kb_hom
     (Call("hopper", {"confirm": False}), {"status": "preview"}),
     (Call("hopper", {"confirm": True}), {"status": "failed"}),
     (Call("oracle", {"action": "candidates"}), {"candidates": []}),
-    (Call("watch", {"action": "preview"}), {"status": "preview"}),
-    (Call("watch", {"action": "checked"}), {"status": "ok"}),
 ])
 def test_mid_flow_irreversible_failed_or_empty_answers_carry_no_offer(call, answer):
     assert "offer" not in rider_rules.eligible(call, answer)
@@ -275,16 +255,12 @@ def test_an_answer_that_already_asks_something_carries_no_offer():
     (Call("oracle", {"action": "confirm"}),
      {"confirmed": [{"canonical_id": "a"}, {"canonical_id": "v", "needs_topics": True}]}, []),
     (Call("oracle", {"action": "confirm"}), {"error": "confirm needs canonical_ids"}, []),
-    (Call("add_oracle", {"confirm": True}), {"added": {"canonical_id": "a"}}, ["optional_keys"]),
-    (Call("add_oracle", {"confirm": True}), {"error": "could not resolve"}, []),
-    (Call("add_oracle", {"confirm": False}), {"canonical_id": "a"}, []),
     (Call("oracle", {"action": "ingest"}), {"picks": [{"canonical_id": "a"}]}, []),
 ])
 def test_the_keys_question_rides_only_a_confirmation(call, answer, expected):
     assert rider_rules.eligible(call, answer) == expected
 
 
-def test_the_picks_are_read_off_either_confirmation():
+def test_the_picks_are_read_off_the_confirmation():
     assert rider_rules.picked({"confirmed": [{"canonical_id": "a"}, {"canonical_id": "b"}]}) == [
         "a", "b"]
-    assert rider_rules.picked({"added": {"canonical_id": "c"}}) == ["c"]

@@ -47,15 +47,24 @@ ALLOWED: dict[str, frozenset[str]] = {
     # Not `source` (an Oracle's sources are not in the shared copy, so the web cannot show one)
     # and not `delete_atoms`.
     "forget": frozenset({"atom_id", "atom_ids", "oracle", "confirm"}),
-    "watch": frozenset({"action", "name", "watches", "words", "people", "topic_id",
-                        "drop_watches"}),
-    # Not `force`.
-    "add_oracle": frozenset({"reference", "confirm", "x_lookback", "web_lookback",
-                             "scholar_lookback", "scholar_topics"}),
+    # Not `force`: a rediscovery is asked for on the Mac.
+    "oracle": frozenset({"action", "canonical_ids", "add_handles", "top_n", "limit", "source",
+                         "x_lookback", "web_lookback", "scholar_lookback", "scholar_topics",
+                         "query", "min_signals", "oracle"}),
+    # The reads only this computer can make (`service/mac_reads.py`); none changes the library.
+    "look": frozenset({"names", "x_search", "sources", "days"}),
+    # Not `kb` or `query`: the web opens the user's own X post links only. Not `offset`: an X
+    # post read live fits one part.
+    "open": frozenset({"atom_id"}),
+    # Not `delete`: the web takes its own pages down. Not `title`, `note` or `answer`: the service
+    # names a page made here for the web on the box itself (`service/mac_reads.py`), which a Mac
+    # on 0.1.0a13, whose line refuses them, needs.
+    "reader_view": frozenset({"atom_ids"}),
 }
-# Not `checked`: a topic's finds are checked where `latest` hands them over, on this computer.
-# A tuple, so any value the service sends can be looked up in it.
-WATCH_ACTIONS = ("preview", "create", "edit", "drop", "list")
+# Every action of the local `oracle`, named, so a call that leaves it out is refused rather than
+# run as the local default.
+ORACLE_ACTIONS = ("screen", "candidates", "confirm", "ingest", "progress", "map", "merge",
+                  "decline")
 
 _NO_WRITER = ("this library has no web or agent writer, so there is no line to hold; the job's "
               "cadence asks again")
@@ -63,28 +72,32 @@ _NO_WRITER = ("this library has no web or agent writer, so there is no line to h
 
 def refusal(tool: object, args: object) -> str | None:
     """Why this install will not run a call, or None when it will. The one judge of what the
-    service may ask for: a tool, an argument or a `watch` action that is not listed is refused,
-    whatever its value."""
+    service may ask for: a tool, an argument or an `oracle` action that is not listed is
+    refused, whatever its value."""
     if not isinstance(tool, str) or tool not in ALLOWED:
         return f"Opyt does not run {tool!r} from the web."
     if not isinstance(args, dict):
         return f"Opyt needs {tool}'s arguments as an object."
     if extra := sorted(set(args) - ALLOWED[tool]):
         return f"Opyt does not take {', '.join(extra)} for {tool} from the web."
-    if tool == "watch" and args.get("action") not in WATCH_ACTIONS:
-        return f"Opyt does not run watch's {args.get('action')!r} action from the web."
+    if tool == "oracle" and args.get("action") not in ORACLE_ACTIONS:
+        return f"Opyt does not run oracle's {args.get('action')!r} action from the web."
     return None
 
 
 def changed_library(tool: str, args: dict, answer: dict) -> bool:
     """Did this answer change the library, so the shared copy is owed a push? One row per tool,
     in its own words: a preview, a refusal and a repeat (`already_present`, `not_found`) change
-    nothing."""
+    nothing, and of `oracle` only a confirm or an ingest that confirmed or asked for someone
+    does, a merge that merged, or a decline that answered for someone."""
     status = answer.get("status")
     return (tool == "hopper" and status == "saved"
             or tool == "forget" and status == "forgotten"
-            or tool == "watch" and status == "ok" and args["action"] in ("create", "edit", "drop")
-            or tool == "add_oracle" and "added" in answer)
+            or tool == "oracle" and args["action"] in ("confirm", "ingest")
+            and bool(answer.get("confirmed") or answer.get("picks"))
+            or tool == "oracle" and args["action"] == "merge" and "merged" in answer
+            or tool == "oracle" and args["action"] == "decline"
+            and any(d["sites"] for d in answer.get("declined") or []))
 
 
 def next_step(got: dict) -> str:

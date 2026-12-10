@@ -31,7 +31,6 @@ ROOT = {"display_name": "Soren", "root_id": "soren.substack.com",
         "verdicts": [_v("sure", "https://x.com/Hyper_Soren", "x", "x.com/hyper_soren")]}
 LINKS = {"display_name": "Soren", "root_id": "soren.substack.com", "verdicts": [
     _v("sure", "https://soren.blog"),
-    _v("sure", "https://github.com/soren", "github"),
     _v("also", "https://executor.example"),
     _v("merge", "https://old.example"),
     _v("drop", "https://someone-else.example"),
@@ -134,14 +133,13 @@ def test_the_links_stage_records_every_verdict_and_owes_only_the_sure_ones(conn,
 
     assert _items(conn) == [
         ("https://executor.example", "also", "added"),
-        ("https://github.com/soren", "source", "added"),
         ("https://held.example", "source", "dismissed"),      # held: never written again
         ("https://old.example", "source", "added"),            # a merge: recorded, not pulled
         ("https://soren.blog", "source", "added"),
         ("https://x.com/Hyper_Soren", "source", "added"),
     ]
     assert [(f.source_type, f.url, f.pulled_at) for f in list_found(conn)] == [
-        ("blog", "https://soren.blog", None), ("github", "https://github.com/soren", None)]
+        ("blog", "https://soren.blog", None)]
     assert list_found(conn, CID)[0].source()["metadata"]["reasons"] == ["in 3 of their posts"]
 
 
@@ -276,25 +274,6 @@ def test_a_sure_source_takes_over_what_was_stored_from_it_and_joins_the_oracle(c
     assert _head(conn, "blog:soren.blog") == _head(conn, CID)
 
 
-@pytest.mark.parametrize("entity_first", [True, False])
-def test_a_sure_github_account_joins_the_oracle(conn, web_loop, oracle, found, entity_first):
-    """The links stage is sure of github.com/soren and owes it a first pull. The account joins
-    the Oracle once its entity exists: a repo saved before, or its first pull's first repo."""
-    from pipeline.kb import resolve
-    if entity_first:
-        schema.upsert_entity(conn, "github:soren", name="soren")
-    d = discovery.Discovery()
-    web_loop.run_unit(conn, d, d.next_unit(conn, NOW))
-    _x_reached(conn)
-    web_loop.run_unit(conn, d, d.next_unit(conn, NOW))
-    assert ("github", "https://github.com/soren") in {(f.source_type, f.url)
-                                                      for f in list_found(conn)}
-    if not entity_first:
-        schema.upsert_entity(conn, "github:soren", name="soren")    # the first pull's first repo
-        resolve.resolve_entities(conn)                              # the first pull's finish
-    assert _head(conn, "github:soren") == _head(conn, CID)
-
-
 def test_a_dismissed_source_leaves_the_oracle_again(conn, web_loop, oracle, found):
     from pipeline.kb import resolve
     schema.upsert_entity(conn, "blog:soren.blog", identity_links=["https://soren.blog"])
@@ -425,21 +404,17 @@ def _substack_profile(*links):
             "userLinks": [{"url": u} for u in links]}
 
 
-GITHUB_USER = {"login": "soren", "name": "Soren", "blog": "soren-tools.example",
-               "twitter_username": "Hyper_Soren", "public_repos": 3}
-
-
 @pytest.fixture()
 def pages(monkeypatch):
     """Every profile read stubbed at its network call and recorded in `reads`: the X bio
-    declares `x_bio`, the Substack profile and the GitHub user answer `substack` / `github` (an
-    exception is raised), and a candidate's back-link read finds a site that publishes and links
-    nowhere. X is connected."""
+    declares `x_bio`, the Substack profile answers `substack` (None: it could not be read), a
+    candidate's back-link read finds a site that publishes and links
+    nowhere, and a website's sample judges it `writes`. X is connected."""
     from types import SimpleNamespace
-    from pipeline.oracles.discovery import shaping
+    from pipeline.oracles.discovery import shaping, site_sample, writing
     from pipeline.oracles.discovery.backlink import Facts
 
-    p = SimpleNamespace(x_bio=[], substack=_substack_profile(), github=GITHUB_USER, reads=[])
+    p = SimpleNamespace(x_bio=[], substack=_substack_profile(), reads=[], writes=True)
 
     def x_bio(handle):
         p.reads.append(("x", handle))
@@ -450,19 +425,16 @@ def pages(monkeypatch):
         p.reads.append(("substack", url))
         return (p.substack, url) if p.substack else (None, None)
 
-    def github(owner):
-        p.reads.append(("github", owner))
-        if isinstance(p.github, Exception):
-            raise p.github
-        return p.github
-
     def facts(key, url):
         p.reads.append(("backlink", key))
         return Facts(key, reached=True, has_feed=True)
     monkeypatch.setattr("pipeline.oracles.discovery.probes.probe_twitter_bio", x_bio)
     monkeypatch.setattr("pipeline.oracles.discovery.backlink.substack_profile", substack)
-    monkeypatch.setattr("pipeline.platforms.github.api.fetch_user", github)
     monkeypatch.setattr("pipeline.oracles.discovery.backlink.facts_for", facts)
+    monkeypatch.setattr("pipeline.oracles.discovery.site_sample.read",
+                        lambda url: p.reads.append(("sample", url)) or site_sample.Sample(20, False))
+    monkeypatch.setattr("pipeline.oracles.discovery.writing.judge",
+                        lambda url, pages, **site: writing.Verdict(p.writes, "stubbed"))
     monkeypatch.setattr("pipeline.platforms.connections._connected_x", lambda: True)
     return p
 
@@ -472,19 +444,6 @@ def _reasons(conn, url):
     row = conn.execute("SELECT reasons FROM oracle_review_items WHERE source_url=?",
                        (url,)).fetchone()
     return json.loads(row[0]) if row else None
-
-
-def _github_member(conn):
-    """Their GitHub account, added for them by an earlier pass, is a member of the Oracle."""
-    from pipeline.kb import resolve
-    url = "https://github.com/soren"
-    schema.upsert_entity(conn, "github:soren", name="soren")
-    conn.execute("INSERT INTO oracle_review_items (canonical_id, source_type, source_url, "
-                 "source_key, status) VALUES (?, 'github', ?, ?, 'added')",
-                 (CID, url, review_items.source_key(url)))
-    conn.commit()
-    resolve.resolve_entities(conn)
-    assert _head(conn, "github:soren") == _head(conn, CID)
 
 
 def _to_links_stage(conn, web_loop, loop, monkeypatch, pages, post="no links"):
@@ -511,26 +470,10 @@ def test_a_site_only_their_substack_profile_declares_is_theirs(
 
     assert pages.reads[:2] == [("x", "Hyper_Soren"),                     # the root stays X
                                ("substack", "https://soren.substack.com")]
-    assert ("https://soren-essays.example", "source", "added") in _items(conn)
+    assert ("https://soren-essays.example", "site", "added") in _items(conn)
     assert _reasons(conn, "https://soren-essays.example") == ["on their Substack profile"]
-    assert ("blog", "https://soren-essays.example") in {(f.source_type, f.url)
-                                                        for f in list_found(conn)}
+    assert list_found(conn) == []                       # a website is a link, never pulled
     assert asks.ask_for(conn, CID).discovered_at
-
-
-def test_a_site_their_github_profile_declares_is_theirs(
-        conn, web_loop, loop, ctx, oracle, pages, monkeypatch):
-    """The GitHub account's website field names a site nothing else of theirs does. Its
-    `twitter_username` is their X, already theirs: no second X."""
-    d = _to_links_stage(conn, web_loop, loop, monkeypatch, pages)
-    _github_member(conn)
-    assert web_loop.run_unit(conn, d, d.next_unit(conn, NOW)).result == "found"
-
-    assert ("github", "soren") in pages.reads
-    assert ("https://soren-tools.example", "source", "added") in _items(conn)
-    assert _reasons(conn, "https://soren-tools.example") == ["on their GitHub profile"]
-    assert [r.source_key.lower() for r in registry.list_sources(conn)
-            if r.source_type == "x"] == ["hyper_soren"]                    # one X, theirs
 
 
 def test_a_blog_members_home_page_declares_nothing(
@@ -558,27 +501,24 @@ def test_a_blog_members_home_page_declares_nothing(
 
 def test_a_profile_that_could_not_be_read_leaves_the_links_stage_to_retry(
         conn, web_loop, loop, ctx, oracle, pages, monkeypatch, no_jitter):
-    """GitHub refuses with its rate limit. Stamping the stage would lose what that profile
+    """Their Substack profile does not answer. Stamping the stage would lose what that profile
     declares for good, so it waits as a blip, before any candidate is read, and the next try
-    after the limit lifts records it."""
-    from pipeline.platforms.github.api import GitHubRateLimited
+    records it."""
     d = _to_links_stage(conn, web_loop, loop, monkeypatch, pages)
-    _github_member(conn)
-    pages.github = GitHubRateLimited("GitHub rate limit reached")
+    pages.substack = None
     assert web_loop.run_unit(conn, d, d.next_unit(conn, NOW)).result == "blip"
 
     ask = asks.ask_for(conn, CID)
     assert ask.discovered_at is None and ask.discovery_failures == 1
-    assert "github:soren" in ask.discovery_error
+    assert "substack:" in ask.discovery_error
     assert not [r for r in pages.reads if r[0] == "backlink"]
-    assert {u for u, _k, _s in _items(conn)} == {"https://x.com/Hyper_Soren",
-                                                 "https://github.com/soren"}
+    assert {u for u, _k, _s in _items(conn)} == {"https://x.com/Hyper_Soren"}
 
-    pages.github = GITHUB_USER
+    pages.substack = _substack_profile("https://soren-tools.example")
     retry = parse_ts(ask.discovery_retry_at)
     assert web_loop.run_unit(conn, d, d.next_unit(conn, retry)).result == "found"
     assert asks.ask_for(conn, CID).discovered_at
-    assert ("https://soren-tools.example", "source", "added") in _items(conn)
+    assert ("https://soren-tools.example", "site", "added") in _items(conn)
 
 
 def test_an_oracle_with_only_an_x_account_reads_only_its_x(conn, web_loop, pages):
@@ -593,8 +533,8 @@ def test_an_oracle_with_only_an_x_account_reads_only_its_x(conn, web_loop, pages
     _x_reached(conn)
     assert web_loop.run_unit(conn, d, d.next_unit(conn, NOW)).result == "found"
 
-    assert [r for r in pages.reads if r[0] != "backlink"] == [("x", "solo"), ("x", "solo")]
-    assert _items(conn) == [("https://solo.example", "source", "added")]
+    assert [r for r in pages.reads if r[0] not in ("backlink", "sample")] == [("x", "solo"), ("x", "solo")]
+    assert _items(conn) == [("https://solo.example", "site", "added")]
     assert _reasons(conn, "https://solo.example") == ["in their X bio"]
 
 

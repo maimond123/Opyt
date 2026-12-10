@@ -5,24 +5,20 @@ the registry.
 One cluster member names at most one `(source_type, source_key)` pair (`pair_from_member`); an
 Oracle's pairs are its members' pairs, one adapter per publication. `seed_from_entities` registers
 them, `adopt_orphaned_sources` moves rows left under a pre-merge head (`resolve_entities` calls
-it whenever it writes heads), and `retire_superseded` drops a pair a better one replaced. What a
+it whenever it writes heads), and `retire_superseded` drops a row seeding no longer produces. What a
 pair has covered is `registry`'s.
 """
 
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 
 from pipeline.kb import schema
+from pipeline.kb import substack_hosts
 from pipeline.kb.writes import write_tx
 from pipeline.oracles import registry, review_items, roster
 from pipeline.platforms.url_canon import host_of
-
-_GITHUB_OWNER_RE = re.compile(r"github\.com/([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)/?(?:[?#]|$)",
-                              re.I)
-
 
 def _links(raw) -> list:
     """An entity's `identity_links` (a JSON string, a list, or a bare URL) → a list of strings."""
@@ -49,27 +45,16 @@ def _first_http(links) -> str | None:
     return None
 
 
-def github_owners_from_links(links) -> list[str]:
-    """GitHub owner logins named in an entity's `identity_links`. A GitHub node can carry an
-    attested link without folding into the Oracle's cluster, so seeding from `github:*` members
-    alone would miss it."""
-    out: list[str] = []
-    for u in _links(links):
-        m = _GITHUB_OWNER_RE.search(u)
-        if m and m.group(1).lower() not in ("orgs", "settings", "about", "features"):
-            out.append(m.group(1))
-    return out
-
-
 def pair_from_member(member: sqlite3.Row) -> tuple[str, str] | None:
     """One cluster member entity → its `(source_type, source_key)` pair, or None when the member
     carries no pullable root (an `org:`/`paper-authors:` node, a `scholar:` node — a Semantic
     Scholar author id has no works feed OPYT can pull — or an X entity whose handle we never
     stored, since the adapter pulls `from:handle` and a bare numeric id is not enough).
 
+    A GitHub member names no pair: OPYT does not walk an Oracle's own repos.
+
     A pair carries no topic filter: that is a user decision and lives on the `oracle_sources` row.
-    `source_key` is what the pull takes: an X handle, a publication or blog URL, a GitHub owner,
-    an OpenAlex id."""
+    `source_key` is what the pull takes: an X handle, a publication or blog URL, an OpenAlex id."""
     eid = member["entity_id"] or ""
     links = member["identity_links"]
 
@@ -108,35 +93,34 @@ def pair_from_member(member: sqlite3.Row) -> tuple[str, str] | None:
         openalex_id = eid.split("openalex:", 1)[1].strip()
         return ("openalex", openalex_id) if openalex_id else None
 
-    if eid.startswith("github:"):
-        owner = eid.split("github:", 1)[1].strip()
-        # Entity ids are `github:{owner}`; `github:{owner}/{name}` is an atom id. Never register a
-        # repo as if it were a feed.
-        return ("github", owner) if owner and "/" not in owner else None
-
     return None
 
 
 def _pairs_with_entities(conn: sqlite3.Connection,
                          canonical_id: str) -> tuple[list[tuple[str, tuple[str, str]]], list[str]]:
     """The one walk of an Oracle's cluster: `[(entity_id, (source_type, source_key))]` plus every
-    `who_id` its atoms may carry. `pairs_for_oracle` and `pairs_by_entity` are two views of this,
-    so the GitHub-from-links widening cannot be present in one and missing from the other."""
-    members = schema.entities_for_canonical(conn, canonical_id)
+    `who_id` its atoms may carry. `pairs_for_oracle` and `pairs_by_entity` are two views of this.
+
+    A website is pulled only when the Oracle was added from it, or the user said yes to it: a
+    `blog` member names a pair only when it is one of the Oracle's roster ids (`roster.anchors`),
+    which stay members when a merge moves the head, or a website of theirs the user said to pull
+    (`review_items.pulled_keys`). Any other site of theirs is a link (`site`/`also` review rows),
+    read on demand, never walked."""
+    roots = set(roster.anchors(conn, canonical_id))
+    pulled = review_items.pulled_keys(conn, canonical_id)
     found: list[tuple[str, tuple[str, str]]] = []
     who_ids: list[str] = []
-    for m in members:
+    for m in schema.entities_for_canonical(conn, canonical_id):
         eid = m["entity_id"]
         who_ids.append(eid)
         p = pair_from_member(m)
-        if p and p[0] in registry.SUPPORTED_SOURCES and p[1]:
-            found.append((eid, p))
-        for owner in github_owners_from_links(m["identity_links"]):
-            # Keyed by the owner's own entity id, not the linking member's — the same GitHub can be
-            # linked from an X member and a blog member, and both must resolve to one pair.
-            found.append((f"github:{owner}", ("github", owner)))
-            who_ids.append(f"github:{owner}")
-    return found, list(dict.fromkeys(who_ids))
+        if not (p and p[0] in registry.SUPPORTED_SOURCES and p[1]):
+            continue
+        if (p[0] == "blog" and eid not in roots
+                and review_items.source_key(pair_url(*p)) not in pulled):
+            continue
+        found.append((eid, p))
+    return found, who_ids
 
 
 # What a footprint pull writes; other entry modes (a saved post) say nothing about the adapter.
@@ -159,20 +143,34 @@ def _holds_atoms(conn: sqlite3.Connection, source_type: str, who_ids) -> bool:
         [source_type, FOOTPRINT_ENTRY_MODE, *ids]).fetchone() is not None
 
 
+def _publication_host(conn: sqlite3.Connection):
+    """A `substack`/`blog` pull key → the host its publication is served at: its own host, or for
+    a `{subdomain}.substack.com` key, the custom domain the probe found Substack serving it at."""
+    served_at = {sub: host for host, sub in substack_hosts.subdomains(conn).items()}
+
+    def publication(key: str) -> str:
+        host = host_of(key)
+        return served_at.get(host, host)
+    return publication
+
+
 def _one_adapter_per_publication(conn: sqlite3.Connection, pairs: list[tuple[str, str]],
                                  who_ids) -> list[tuple[str, str]]:
     """One publication, one adapter — drop the losing pair when `substack` and `blog` both cover
     the same host.
 
     A Substack on a custom domain is two cluster members (`substack:{host}` and `blog:{host}`);
-    pulling both duplicates the corpus under different atom ids. The adapter this cluster already
-    holds footprint atoms from wins, and substack wins only when neither has pulled yet. The rule
-    is stable and self-correcting: a source the gate refuses never accumulates atoms.
+    pulling both duplicates the corpus under different atom ids. The Substack may also be keyed on
+    its subdomain (citrini.substack.com for citriniresearch.com): the probe's answer
+    (`substack_hosts.subdomains`) names that the same publication. The adapter this cluster
+    already holds footprint atoms from wins, and substack wins only when neither has pulled yet.
+    The rule is stable and self-correcting: a source the gate refuses never accumulates atoms.
     """
+    publication = _publication_host(conn)
     hosts = {}
     for stype, key in pairs:
         if stype in ("substack", "blog"):
-            hosts.setdefault(host_of(key), set()).add(stype)
+            hosts.setdefault(publication(key), set()).add(stype)
     contested = {h for h, kinds in hosts.items() if {"substack", "blog"} <= kinds}
     if not contested:
         return pairs
@@ -182,15 +180,13 @@ def _one_adapter_per_publication(conn: sqlite3.Connection, pairs: list[tuple[str
     substack_has = _holds_atoms(conn, "substack", who_ids)
     loser = "substack" if (blog_has and not substack_has) else "blog"
     return [(stype, key) for stype, key in pairs
-            if not (stype == loser and host_of(key) in contested)]
+            if not (stype == loser and publication(key) in contested)]
 
 
 def pairs_for_oracle(conn: sqlite3.Connection, canonical_id: str) -> tuple[list[tuple[str, str]], list[str]]:
     """Every pullable `(source_type, source_key)` for one Oracle, plus the `who_id`s its atoms may
-    carry (the cluster members, widened by any GitHub owner found only in a member's links). One
-    adapter per publication (`_one_adapter_per_publication`)."""
+    carry (the cluster members). One adapter per publication (`_one_adapter_per_publication`)."""
     found, who_ids = _pairs_with_entities(conn, canonical_id)
-    # De-dupe, preserving order — an X member and a blog member can both link the same GitHub.
     seen: set = set()
     deduped = [p for _eid, p in found if not (p in seen or seen.add(p))]
     return _one_adapter_per_publication(conn, deduped, who_ids), who_ids
@@ -292,31 +288,37 @@ def adopt_orphaned_sources(conn: sqlite3.Connection) -> int:
 
 def retire_superseded(conn: sqlite3.Connection, canonical_id: str,
                       pairs: list[tuple[str, str]]) -> int:
-    """Delete this Oracle's registered website rows that `pairs_for_oracle` no longer produces,
-    for the one reason it stops producing one: a `substack`/`blog` pair lost the contest for a
-    host the other one also covers (`_one_adapter_per_publication`). The scrapers read rows, not
-    `pairs_for_oracle`, so without this a losing row keeps being walked.
+    """Delete this Oracle's registered rows that `pairs_for_oracle` no longer produces, for the
+    reasons it stops producing one. The scrapers read rows, not `pairs_for_oracle`, so without
+    this a row keeps being walked.
 
-    Narrow on purpose: only a contested host qualifies, so preserved X rows and a pair that
-    momentarily fails to derive keep their history. Atoms are not deleted; that is `forget`'s.
+    | row                                                                 | retired |
+    |---------------------------------------------------------------------|---------|
+    | `github` (no account is walked since 2026-12-05)                    | yes     |
+    | `blog` not produced: not a root or a yes, or lost its host's race   | yes     |
+    | `substack` whose host a produced `blog` pair covers                 | yes     |
+    | anything else (X, OpenAlex, a Substack that derives nothing)        | no      |
+
+    X rows and a Substack that momentarily fails to derive keep their history. Atoms are not
+    deleted; that is `forget`'s.
     """
-    live = {(stype, host_of(key)) for stype, key in pairs if stype in ("substack", "blog")}
+    publication = _publication_host(conn)
+    live = {(stype, publication(key)) for stype, key in pairs if stype in ("substack", "blog")}
     with write_tx(conn, site="pairs.retire_superseded"):
         rows = conn.execute(
             "SELECT source_type, source_key FROM oracle_sources "
-            "WHERE canonical_id=? AND source_type IN ('substack','blog')",
+            "WHERE canonical_id=? AND source_type IN ('substack','blog','github')",
             (canonical_id,)).fetchall()
-
-        registered_kinds: dict = {}
-        for r in rows:
-            registered_kinds.setdefault(host_of(r["source_key"]), set()).add(r["source_type"])
+        blog_hosts = {publication(r["source_key"]) for r in rows if r["source_type"] == "blog"}
 
         retired = 0
         for r in rows:
-            host = host_of(r["source_key"])
-            contested = {"substack", "blog"} <= (registered_kinds.get(host) or set())
-            if not contested or (r["source_type"], host) in live:
-                continue
-            registry.delete_pair(conn, (canonical_id, r["source_type"], r["source_key"]))
-            retired += 1
+            stype, host = r["source_type"], publication(r["source_key"])
+            if stype == "substack":
+                gone = host in blog_hosts and ("substack", host) not in live
+            else:
+                gone = stype == "github" or ("blog", host) not in live
+            if gone:
+                registry.delete_pair(conn, (canonical_id, stype, r["source_key"]))
+                retired += 1
     return retired

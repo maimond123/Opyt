@@ -1,5 +1,5 @@
-"""A Substack publication's public reads: its archive, one post's full body, its numeric id and
-the publications it recommends.
+"""A Substack publication's public reads: its archive, one post's full body, its numeric id, the
+publications it recommends, and whether Substack serves a given host at all.
 
 RSS feeds only return 15-20 posts. The ``/api/v1/archive`` endpoint returns all posts with full
 ``body_html``, paginated — which is what ``fetch_all_posts`` walks.
@@ -296,3 +296,91 @@ def fetch_recommendations(publication_id: int) -> list[dict]:
         log(f"  [warn] publication {publication_id} returned {len(data)} recommendations at the "
             f"{_RECOMMENDATIONS_LIMIT}-item route maximum — LIST MAY BE TRUNCATED")
     return recs
+
+
+# ── Whether Substack serves a host (public — one anonymous request, no session) ───
+
+# How long a probe may wait for its one answer. A probe runs inside a tool call when a person is
+# added by a site's URL, so this bounds what it can cost that call.
+PROBE_TIMEOUT = 10
+# Statuses that say nothing about the host: Substack's intermittent Cloudflare refusal, a request
+# timeout, a rate limit. Any 5xx is read the same way.
+_NO_ANSWER = frozenset({403, 408, 429})
+
+
+def _subdomain(post: dict) -> str | None:
+    """The `{subdomain}` of the publication an archive post belongs to: its byline's publication
+    whose id is the post's `publication_id`."""
+    pub_id = post.get("publication_id")
+    for byline in post.get("publishedBylines") or []:
+        for pu in (byline or {}).get("publicationUsers") or []:
+            pub = (pu or {}).get("publication") or {}
+            if pub.get("id") == pub_id and pub.get("subdomain"):
+                return str(pub["subdomain"]).lower()
+    return None
+
+
+def host_answer(status: int, payload) -> dict | None:
+    """What one `/api/v1/archive` request to a host says about it:
+
+    | the host answered                              | answer                                   |
+    |------------------------------------------------|------------------------------------------|
+    | 200 with an archive envelope                   | Substack, and its subdomain when a post names it |
+    | 200 with anything else, or another 2xx/3xx/4xx | not Substack                             |
+    | 403, 408, 429 or a 5xx                         | None: no answer, ask again later         |
+
+    `payload` is the parsed JSON body, or None when the body was not JSON."""
+    if status in _NO_ANSWER or status >= 500:
+        return None
+    posts = archive_posts(payload) if status == 200 else None
+    if posts is None:
+        return {"substack": False, "subdomain": None}
+    first = posts[0] if posts and isinstance(posts[0], dict) else {}
+    return {"substack": True, "subdomain": _subdomain(first)}
+
+
+def _archive_read(host: str) -> tuple[int, object] | None:
+    """One `/api/v1/archive` request to `host` → `(status, parsed JSON body or None)`, or None
+    when nothing answered (no such host, a transport failure, a timeout, robots.txt unread)."""
+    try:
+        resp = substack_http.public_get(f"https://{host}/api/v1/archive",
+                                        {"sort": "new", "limit": 1}, timeout=PROBE_TIMEOUT)
+    except Exception as e:
+        log(f"  [substack] probe of {host} got no answer: {type(e).__name__}: {e}")
+        return None
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = None
+    return resp.status_code, payload
+
+
+def probe_host(host: str) -> dict | None:
+    """Ask `host` whether Substack serves it: `host_answer`'s answer, or None when no answer came.
+    Never raises, never retries: a host that does not answer is asked again the next time.
+
+    A custom domain is often served at `www.{host}` while its bare host only redirects the home
+    page (noahpinion.blog answers the archive with a 404) or does not exist at all
+    (oneusefulthing.org). So a bare host that is not plainly Substack is asked again as
+    `www.{host}`:
+
+    | the bare host                    | `www.{host}`                  | answer                     |
+    |----------------------------------|-------------------------------|----------------------------|
+    | is Substack                      | not asked                     | Substack                   |
+    | anything                         | is Substack                   | Substack                   |
+    | anything                         | refused (Cloudflare's 403)    | none: it may be the Substack |
+    | serves nothing                   | is not Substack               | not Substack               |
+    | is not Substack, or refused      | is not Substack               | the bare host's answer     |
+    | anything                         | serves nothing                | the bare host's answer     |
+    """
+    bare = _archive_read(host)
+    answer = host_answer(*bare) if bare else None
+    if (answer and answer["substack"]) or host.startswith("www."):
+        return answer
+    www = _archive_read(f"www.{host}")
+    if www is None:
+        return answer
+    at_www = host_answer(*www)
+    if at_www is None or at_www["substack"] or bare is None:
+        return at_www
+    return answer

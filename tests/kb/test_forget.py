@@ -5,7 +5,7 @@ import sqlite3
 import pytest
 
 from pipeline.forget import atoms as forget
-from pipeline.kb import schema
+from pipeline.kb import paper_text, schema
 from tests.kb.test_export import _add
 from pipeline.oracles import roster
 from pipeline.oracles import pairs
@@ -66,18 +66,37 @@ def test_an_atom_with_no_body_still_forgets(conn):
     assert forget.atom(conn, A, confirm=True)["status"] == "forgotten"
 
 
-def test_materialized_frontier_record_survives_without_its_atom(conn):
-    """The row stays `materialized`, so the candidate is never admitted again; only its pointer to
-    the forgotten atom goes."""
+def test_a_frontier_atom_from_before_topics_were_retired_is_forgotten_like_any_other(conn):
+    """Older stores hold atoms the topics' admission wrote, and a `frontier_candidates` table
+    nothing reads any more (2026-12-06): forgetting one touches only the atom's own rows."""
     conn.execute("UPDATE atoms SET entry_mode='frontier' WHERE atom_id=?", (A,))
-    conn.execute("INSERT INTO frontier_candidates (candidate_id,source,kind,title,url,status,"
-                 "first_seen_at,last_seen_at,atom_id) VALUES ('c','arxiv','paper','a',"
-                 "'https://example','materialized','a','a',?)", (A,))
     conn.commit()
-    assert forget.atom(conn, A)["references"]["frontier_candidates"] == 1
+    preview = forget.atom(conn, A)
+    assert "frontier_candidates" not in preview["references"]
+    assert "no automatic re-ingest" in " ".join(preview["consent"])
     forget.atom(conn, A, confirm=True)
-    assert tuple(conn.execute("SELECT status, atom_id FROM frontier_candidates "
-                              "WHERE candidate_id='c'").fetchone()) == ("materialized", None)
+    assert conn.execute("SELECT COUNT(*) FROM atoms WHERE atom_id=?", (A,)).fetchone()[0] == 0
+
+
+def _cache_paper_text(c, paper_id):
+    _add(c, paper_id, "paper", "artifact", "scholar:1", [], "a paper abstract")
+    files = [paper_text._file(paper_id, ext) for ext in (".txt", ".none")]
+    files[0].parent.mkdir(parents=True, exist_ok=True)
+    files[0].write_text("the full text")
+    files[1].write_text("2026-12-07")
+    return files
+
+
+def test_forgetting_a_paper_deletes_its_cached_full_text(conn):
+    files = _cache_paper_text(conn, "paper:arXiv:2401.00001")
+    assert forget.atom(conn, "paper:arXiv:2401.00001", confirm=True)["status"] == "forgotten"
+    assert not any(f.exists() for f in files)
+
+
+def test_a_forget_preview_keeps_the_cached_full_text(conn):
+    files = _cache_paper_text(conn, "paper:arXiv:2401.00001")
+    assert forget.atom(conn, "paper:arXiv:2401.00001")["status"] == "preview"
+    assert all(f.exists() for f in files)
 
 
 def test_forgetting_oracle_stops_refresh_even_after_cluster_head_drift(conn):
@@ -282,28 +301,6 @@ def test_forgetting_oracle_with_delete_atoms_removes_only_what_her_sources_broug
     assert conn.execute("SELECT COUNT(*) FROM bodies_fts WHERE bodies_fts MATCH 'alice'"
                         ).fetchone()[0] == 0
     assert roster.list_oracles(conn) == [] and registry.list_sources(conn) == []
-
-
-def test_forgetting_an_oracle_deletes_the_repos_of_the_github_account_added_for_them(
-        conn):
-    """Her GitHub, added for her, is hers: its repos go with her. A repo she only linked,
-    someone else's account, stays."""
-    from pipeline.kb import resolve
-    schema.upsert_entity(conn, "x:user:1", name="Alice", profile={"handle": "alice"})
-    roster.upsert_oracle(conn, "x:user:1", name="Alice")
-    conn.execute("INSERT INTO oracle_review_items (canonical_id, source_type, source_url, "
-                 "source_key, kind, status) VALUES ('x:user:1', 'github', "
-                 "'https://github.com/alice', 'github.com/alice', 'source', 'added')")
-    conn.commit()
-    _add(conn, "github:alice/tool", "github", "artifact", "github:alice", [],
-         "alice tool repo")
-    _add(conn, "github:python/cpython", "github", "artifact", "github:python",
-         [], "cpython", entry_mode="author_referenced")
-    resolve.resolve_entities(conn)
-
-    done = forget_oracle.forget(conn, "@alice", confirm=True, delete_atoms=True)
-    assert done["status"] == "forgotten" and done["atoms_deleted"] == 1
-    assert _ids(conn) == {A, B, "github:python/cpython"}
 
 
 def _ann_and_bob_share_a_blog(conn):

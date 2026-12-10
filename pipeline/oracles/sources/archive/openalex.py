@@ -28,7 +28,7 @@ class OpenAlex(Adapter):
     def page(self, spec, cursor, ctx):
         adapter = ctx.cache.setdefault("openalex", OpenAlexClient())
         if not adapter.available():
-            raise SourceError("OpenAlex breaker is open")
+            raise adapter.refusal() or SourceError("OpenAlex breaker is open")
         payload = adapter._call("/works", {
             "filter": works_filter(spec["url"], topics=spec.get("topics"), since=parse_ts(spec.get("since"))),
             "sort": "publication_date:desc", "select": WORKS_SELECT, "per-page": "200", **cursor})

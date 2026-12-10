@@ -1,6 +1,5 @@
-"""The saved-post import (`SavedXPosts`), its photos (`SavedXImages`) and the TweetDetail lane
-converge without losing images or saved conversations, and a post with both is written at most
-twice."""
+"""The saved-post import (`SavedXPosts`) and the TweetDetail lane converge without losing a post's
+photos or its saved conversation, and a post with both is written at most twice."""
 import json
 from datetime import datetime, timezone
 
@@ -10,14 +9,12 @@ from pipeline.platforms import sessions
 from pipeline.platforms.x import conversation as x_conversation
 import pipeline.platforms.x.rate as x_rate
 from pipeline.ingestion.utils import SyncAuthError
-from pipeline.curation import bookmarks, saved_images, saved_items
+from opyt_core.paths import opyt_home
+from pipeline.curation import bookmarks, saved_items
 from pipeline.forget import atoms as forget
-from pipeline.kb import derive, footprint_photos, schema
-from pipeline.chart_read import MediaRead
-from pipeline.worker.quota_loop import retries
+from pipeline.kb import derive, schema
 from pipeline.worker.quota_loop.retries import Wait
 from pipeline.worker.quota_loop.source import Context
-from tests.kb.saved_x_support import read_images
 from pipeline.oracles.sources.threads import state
 from pipeline.oracles.sources.loops import x_threads_loop
 from pipeline.retrieval import reads
@@ -54,29 +51,26 @@ def walk(kb_home, monkeypatch):
         "when_ts": "2026-08-01T12:00:00Z", "when_precision": "second",
         "source_tags": [], "about_entities": [], "description": "d"})
     conn = schema.connect()
-    footprint_photos.init_schema(conn)          # the tail source on this loop reads it
     loop = x_threads_loop(meter=lambda: None)
     loop.ctx.cache.update(session={})
     yield conn, norm, pages, calls, loop
     conn.close()
 
 
-def _import(conn, norm, *, images=True):
-    """The Bookmarks listing offers the post, one saved-X unit saves it, and (unless `images` is
-    off) the saved-images source reads its photos: what the save came to, or None when nothing
-    was owed (an unchanged post already saved)."""
+def _import(conn, norm):
+    """The Bookmarks listing offers the post and one saved-X unit saves it: what the save came to,
+    or None when nothing was owed (an unchanged post already saved)."""
     saved_items.init_schema(conn)
-    saved_images.init_schema(conn)
     saved_items.offer(conn, "x", "me", [(norm["id"], saved_items.x_revision(norm), norm)], NOW)
     source = bookmarks.SavedXPosts()
     unit = source.next_unit(conn, NOW)
     if unit is None:
         return None
     ctx = Context(bookmarks.QUOTA)
-    status = source.record(conn, unit, source.fetch(conn, unit, ctx)).status
-    if images:
-        read_images(conn)
-    return status
+    return source.record(conn, unit, source.fetch(conn, unit, ctx)).status
+
+
+PHOTO = "![photo](https://pbs/100-0.jpg)"
 
 
 def _md(conn):
@@ -102,24 +96,21 @@ def _kept(conn):
     return saved_items.rendering(conn, "x", "100")
 
 
-def test_the_save_reads_no_image_and_the_thread_waits_for_the_image_read(walk, ocr):
+def test_the_save_keeps_its_photo_and_owes_the_thread_at_once(walk):
     conn, norm, pages, calls, loop = walk
-    assert _import(conn, norm, images=False) == "saved"
-    assert ocr.calls == [] and "*Image:*" not in _md(conn)
-    assert state.owed(conn, "bookmarks") == []                 # waiting on its photo
-    assert read_images(conn) == ["settled"]     # thread-owed: the cache only
-    assert len(ocr.calls) == 1 and "*Image:*" not in _md(conn)
+    assert _import(conn, norm) == "saved"
+    assert PHOTO in _md(conn) and "*Image:*" not in _md(conn)
     assert len(state.owed(conn, "bookmarks")) == 1 and calls == []
 
 
-def test_a_post_with_a_photo_and_a_thread_is_written_twice(walk, ocr):
+def test_a_post_with_a_photo_and_a_thread_is_written_twice(walk):
     conn, norm, pages, calls, loop = walk
     _import(conn, norm)
     assert _work_keys(conn) == set()
     pages.append(_chain(norm))
     assert loop.step(conn).result == "fetched"
     assert _atom(conn)["version"] == 2                          # the save, then the thread's
-    assert "my continuation" in _md(conn) and "*Image:*" in _md(conn)
+    assert "my continuation" in _md(conn) and PHOTO in _md(conn)
     assert _work_keys(conn) == set()
     assert [t["id"] for t in _kept(conn).chain] == ["100", "101"]
 
@@ -140,16 +131,7 @@ def test_the_kept_chain_is_rendered_when_a_full_article_re_renders_the_post(walk
     assert _work_keys(conn) == set() and calls == ["100"]
 
 
-def test_a_photo_given_up_no_longer_holds_the_thread(walk, ocr):
-    conn, norm, pages, calls, loop = walk
-    ocr.respond(lambda url, context: None)
-    _import(conn, norm, images=False)
-    conn.execute("UPDATE curation_saved_images SET failures=?", (retries.GIVE_UP_AFTER,))
-    conn.commit()
-    assert len(state.owed(conn, "bookmarks")) == 1
-
-
-def test_lane_remints_once_and_repeat_import_preserves_chain(walk, ocr):
+def test_lane_remints_once_and_repeat_import_preserves_chain(walk):
     conn, norm, pages, calls, loop = walk
     _import(conn, norm)
     bare = _atom(conn)
@@ -158,25 +140,22 @@ def test_lane_remints_once_and_repeat_import_preserves_chain(walk, ocr):
     updated = _atom(conn)
     assert updated["version"] == bare["version"] + 1
     assert updated["first_seen"] == bare["first_seen"]
-    assert "my continuation" in _md(conn) and "*Image:*" in _md(conn)
+    assert "my continuation" in _md(conn) and PHOTO in _md(conn)
     assert conn.execute("SELECT COUNT(*) FROM bodies_fts WHERE bodies_fts MATCH 'continuation'").fetchone()[0]
     assert _import(conn, norm) is None          # unchanged: nothing is owed
     assert state.owed(conn, "bookmarks") == []
     assert _atom(conn)["version"] == updated["version"]
     assert isinstance(loop.step(conn), Wait)
-    assert calls == ["100"] and len(ocr.calls) == 1
+    assert calls == ["100"]
 
 
-def test_image_retry_preserves_a_completed_thread(walk, ocr):
+def test_a_chart_read_stored_before_the_cut_survives_the_thread_re_save(walk):
     conn, norm, pages, calls, loop = walk
-    ocr.respond(lambda url, context: None)
-    assert _import(conn, norm) == "saved"       # its photo failed: owed, charged
-    assert state.owed(conn, "bookmarks") == []                 # the thread waits for it
-    ocr.respond(lambda url, context: MediaRead("a chart of CPI", "chart"))
-    assert read_images(conn, now=LATER) == ["settled"]
+    (opyt_home() / "image_descriptions.json").write_text(json.dumps(
+        {"https://pbs/100-0.jpg": {"text": "a chart of CPI", "kind": "chart"}}))
+    assert _import(conn, norm) == "saved"
     pages.append(_chain(norm))
     assert loop.step(conn).result == "fetched"
-    assert state.owed(conn, "bookmarks") == []
     assert "a chart of CPI" in _md(conn) and "my continuation" in _md(conn)
     assert _atom(conn)["version"] == 2 and calls == ["100"]
 

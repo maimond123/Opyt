@@ -36,8 +36,6 @@ from pipeline.oracles.sources.web.platform import QUOTA as WEB
 from pipeline.oracles.sources.web.discovery import Discovery
 from pipeline.oracles.sources.web.recommendations import Recommendations
 from pipeline.oracles.sources.web.substack_samples import SubstackSamples
-from pipeline.oracles.sources.x_photos import QUOTA as X_PHOTOS
-from pipeline.oracles.sources.x_photos import OraclePhotos
 
 from pipeline.oracles.sources import scraper_tables
 
@@ -94,19 +92,11 @@ def x_references_loop(*, connect=_connect, **kw) -> QuotaLoop:
                      connect=connect, **kw)
 
 
-def x_photos_loop(*, connect=_connect, **kw) -> QuotaLoop:
-    """Oracles' X photos, read on their own loop so a timeline page or a thread tail never waits
-    on one. It spends no X request."""
-    return QuotaLoop(X_PHOTOS, [OraclePhotos()], executor=Serial(),
-                     outages=Outages(PLATFORM_PAUSES_S),
-                     connect=connect, **kw)
-
-
 def loops(connect: Callable[[], sqlite3.Connection], web_outages: Outages, *,
           extra_web: list | tuple = ()) -> list[QuotaLoop]:
     """Oracles' loops, one per quota, on the composition's connection factory."""
     return [x_timeline_loop(connect=connect), x_threads_loop(connect=connect),
-            x_references_loop(connect=connect), x_photos_loop(connect=connect),
+            x_references_loop(connect=connect),
             web_loop(web_outages, extra_web, connect=connect)]
 
 

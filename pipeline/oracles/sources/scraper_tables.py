@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import sqlite3
 
-from pipeline.kb import footprint_photos
 from pipeline.oracles import asks, found, told
 from pipeline.oracles.sources.archive import state as archive_state
 from pipeline.oracles.sources.web import recommendations
@@ -22,4 +21,3 @@ def init_schema(conn: sqlite3.Connection) -> None:
     asks.init_schema(conn)
     found.init_schema(conn)
     told.init_schema(conn)
-    footprint_photos.init_schema(conn)

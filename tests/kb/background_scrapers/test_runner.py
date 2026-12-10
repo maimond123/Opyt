@@ -40,6 +40,7 @@ class FakeScraper:
         self.completed_units = 0
         self.dies = dies
         self.wakes = 0
+        self.asked = 0
         self.runs = 0
         self.looked = threading.Event()
         self.stopped = threading.Event()
@@ -54,8 +55,9 @@ class FakeScraper:
     def starting(self) -> None:
         self.status = Status("running")
 
-    def wake(self) -> None:
+    def wake(self, *, asked: bool = False) -> None:
         self.wakes += 1
+        self.asked += asked
 
     def stop(self) -> None:
         self.stopped.set()
@@ -139,11 +141,12 @@ def test_a_request_wakes_every_scraper_and_the_row_is_armed_again(store):
     clock.at[5] = lambda: store.activate(HOME, SCRAPERS, due_at=clock.now)
     clock.at[8] = _sigterm
     before = {}
-    clock.at[4] = lambda: before.update(x=x.wakes, web=web.wakes)
+    clock.at[4] = lambda: before.update(x=x.wakes, web=web.wakes, asked=web.asked)
 
     _runner(store, [x, web], clock).run()
 
     assert x.wakes == before["x"] + 1 and web.wakes == before["web"] + 1
+    assert web.asked == before["asked"] + 1     # work asked for: a refused platform asks again
 
 
 def test_a_long_run_keeps_its_row_ahead_of_now_so_no_request_is_swallowed(store):
@@ -360,20 +363,33 @@ def test_with_every_quota_held_elsewhere_it_exits_instead_of_retrying_forever(st
 
 
 # ── the job ───────────────────────────────────────────────────────────────────────
-QUOTAS = ["x:UserOriginalsTimeline", "x:TweetDetail", "x:TweetResultsByRestIds",
-              "images:x-oracles", "web",
+QUOTAS = ["x:UserOriginalsTimeline", "x:TweetDetail", "x:TweetResultsByRestIds", "web",
               "x:Bookmarks", "x:Following", "x:Likes", "x:ListsManagementPageTimeline",
-              "x:ListMembers", "saved:x", "images:x", "curation:maintenance", "publishing"]
+              "x:ListMembers", "saved:x", "curation:maintenance", "publishing"]
 
 
-def test_with_no_routable_model_the_job_ends_before_anything_starts(monkeypatch):
-    """The whole-process gate: with no routable model the job ends before anything starts."""
+def test_the_job_starts_with_no_model_key_and_an_older_installs_model_settings(
+        kb_home, monkeypatch):
+    """Opyt calls no model (2026-12-05): no key is needed, and the `llm_backends`, `vision` and
+    `openrouter` blocks an older install's settings.yaml still holds are ignored."""
     from pipeline import background
-    monkeypatch.setattr(background, "models_unroutable", lambda job: "no provider survives")
-    monkeypatch.setattr(background, "scrapers", lambda: pytest.fail("scrapers built"))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    (kb_home / "settings.yaml").write_text(
+        "vision:\n  enabled: true\nopenrouter:\n  deny_upstreams: [DeepInfra]\n"
+        "llm_backends:\n  default_provider: openrouter\n  roles:\n    vision:\n"
+        "      provider: openrouter\n      model: vendor/some-model\n")
+    (kb_home / ".env").write_text("OPENROUTER_API_KEY=sk-or-leftover\n")
 
-    assert background.run() == {"status": "models_unroutable",
-                                "message": "no provider survives"}
+    class Recorder:
+        def __init__(self, scrapers, **kw):
+            self.quotas = [s.quota for s in scrapers]
+
+        def run(self):
+            return {"status": "ok", "quotas": self.quotas}
+    monkeypatch.setattr(background, "LoopProcess", Recorder)
+    monkeypatch.setattr(background, "keep_awake", lambda: None)
+
+    assert background.run() == {"status": "ok", "quotas": QUOTAS}
 
 
 def test_the_job_runs_one_process_over_every_quota_for_this_home(kb_home, monkeypatch):
@@ -392,6 +408,16 @@ def test_the_job_runs_one_process_over_every_quota_for_this_home(kb_home, monkey
     assert background.run() == {"status": "ok", "ran": True}
     assert built["quotas"] == QUOTAS
     assert isinstance(built["store"], RailJobStore) and built["home_id"] == "local"
+
+
+def test_the_web_pool_runs_no_frontier_searches_or_admissions(kb_home):
+    """Following a topic is the model running `look` on its client's schedule (2026-12-06):
+    nothing of frontier runs in the background, on any quota."""
+    from pipeline import background
+    sources = [type(src) for quota_loop in background.scrapers() for src in quota_loop.sources]
+    assert sources, "the pools must hold sources or the assertion is vacuous"
+    assert [s for s in sources if s.__module__.startswith("pipeline.look")] == []
+    assert not {"Searches", "Admissions"} & {s.__name__ for s in sources}
 
 
 def test_the_job_holds_off_idle_sleep_for_exactly_its_own_lifetime(monkeypatch):
@@ -418,19 +444,18 @@ def test_a_failed_spawn_never_stops_the_scrapers(monkeypatch, capsys):
 
 
 def test_one_scraper_per_quota_and_one_web_pool_for_every_domain():
-    """Curation's Substack sources and frontier's searches and admissions join oracles' web pool,
-    under its outage state, rather than a second pool on the same quota."""
+    """Curation's Substack sources join oracles' web pool, under its outage state, rather than a
+    second pool on the same quota."""
     from pipeline import background
     loops = background.scrapers()
     assert [s.quota for s in loops] == QUOTAS
     assert [s.name for s in loops[0].sources] == ["picks", "check", "new_posts", "scouting"]
     web = next(s for s in loops if s.quota == "web")
-    assert [s.name for s in web.sources][-6:] == [
+    assert [s.name for s in web.sources][-4:] == [
         "substack_follows:SubstackFollows", "substack_subscriptions:SubstackSubscriptions",
-        "substack_saved:SubstackSaved", "saved_substack_posts",
-        "frontier_searches", "frontier_admissions"]
-    assert all(s.outages is web.outages for s in web.sources[-3:])
-    assert web.sources[-4].via.outages is web.outages
+        "substack_saved:SubstackSaved", "saved_substack_posts"]
+    assert web.sources[-1].outages is web.outages
+    assert web.sources[-2].via.outages is web.outages
 
 
 
@@ -499,3 +524,4 @@ def test_completed_units_wake_idle_consumers_without_interrupting_quota_waits(st
     _runner(store, [producer, idle, waiting], clock).run()
     assert idle.wakes == before["idle"] + 1
     assert waiting.wakes == before["waiting"]
+    assert idle.asked == 1                      # only the start's: work left behind asks nothing

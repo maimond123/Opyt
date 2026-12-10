@@ -5,7 +5,10 @@ last looked" notice.
 `milestones_shown` records which of a pick's milestones the user has already been told, so each
 is said once (`unshown`, `mark_shown`); a new ask reopens the ones it makes owed again (`reopen`).
 A source discovery added for a pick is told once too, under its own key `found:{review_id}`
-(`found_shown`, `mark_found_shown`).
+(`found_shown`, `mark_found_shown`), a website of theirs asked about once, under `asked:{review_id}`
+(`sites_asked`, `mark_sites_asked`), and each pair of Oracles that look like one person,
+under the first's roster id and `lookalike:{the second's}` (`lookalikes_shown`,
+`mark_lookalikes_shown`).
 `completion_notice` is how a user who walked away learns what landed: each pick's new milestones,
 said once, on whatever they call next. OPYT cannot push — an MCP server speaks only when called.
 """
@@ -15,6 +18,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 
+from pipeline import refusals
 from pipeline.ingestion.utils import log
 from pipeline.kb import schema
 from pipeline.kb import writes
@@ -139,6 +143,55 @@ def completion_notice(conn, *, kind: str = "ingest") -> dict | None:
     return {"milestones": events, "message": _since_you_looked(events)}
 
 
+def sites_asked(conn: sqlite3.Connection) -> set[int]:
+    """`review_id` of every website the user was asked whether to pull. A review id names one
+    row whatever head its Oracle has now, so a head that moved asks nothing again."""
+    try:
+        return {int(m.split(":", 1)[1]) for _cid, m in _shown(conn) if m.startswith("asked:")}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def mark_sites_asked(conn: sqlite3.Connection, asked: list[tuple[str, int]], *,
+                     now: datetime | None = None) -> None:
+    """These `(canonical_id, review_id)` websites have been asked about. Never raises: a stamp
+    that fails costs a repeat."""
+    if not asked:
+        return
+    stamp = utc_iso(now or utc_now())
+    try:
+        with writes.write_tx(conn, site="milestones_shown"):
+            conn.executemany(
+                "INSERT OR IGNORE INTO milestones_shown (canonical_id, milestone, shown_at) "
+                "VALUES (?, ?, ?)", [(cid, f"asked:{rid}", stamp) for cid, rid in asked])
+    except sqlite3.Error as exc:
+        log(f"[oracles] could not stamp websites as asked: {type(exc).__name__}: {exc}")
+
+
+def lookalikes_shown(conn: sqlite3.Connection) -> set[tuple[str, str]]:
+    """`(a, b)` for every pair of lookalike Oracles the user has been asked about."""
+    try:
+        return {(cid, m.split(":", 1)[1]) for cid, m in _shown(conn)
+                if m.startswith("lookalike:")}
+    except sqlite3.OperationalError:
+        return set()
+
+
+def mark_lookalikes_shown(conn: sqlite3.Connection, pairs: list[tuple[str, str]], *,
+                          now: datetime | None = None) -> None:
+    """These pairs have been asked about. Never raises: a stamp that fails costs a repeat."""
+    if not pairs:
+        return
+    stamp = utc_iso(now or utc_now())
+    try:
+        with writes.write_tx(conn, site="milestones_shown"):
+            conn.executemany(
+                "INSERT OR IGNORE INTO milestones_shown (canonical_id, milestone, shown_at) "
+                "VALUES (?, ?, ?)", [(a, f"lookalike:{b}", stamp) for a, b in pairs])
+    except sqlite3.Error as exc:
+        log(f"[oracles] could not stamp lookalikes as shown: {type(exc).__name__}: {exc}")
+
+
 def people(names: list[str]) -> str:
     """A list of writers joined the way a person says it — "Andrej", "Andrej and Martin",
     "Andrej, Martin and Soren"."""
@@ -147,13 +200,14 @@ def people(names: list[str]) -> str:
     return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
+# A refusal's sentence (`x_session` included) is in `refusals.STUCK_WORDS`; these are the rest.
 _STUCK = {
-    "x_session": "X needs reconnecting before more of {who}'s posts can come in.",
     "needs_topics": "Nothing of {who}'s papers is pulled until the user picks which subjects "
                     "to follow.",
     "discovery_failed": "Finding {who}'s other sources keeps failing.",
     "unsaved": "Some of {who}'s posts keep arriving but won't save.",
     "not_running": "Nothing is collecting {who}'s writing right now.",
+    "site_question": "{who} has a website Opyt will not pull until the user says yes.",
 }
 
 
@@ -175,8 +229,11 @@ def _since_you_looked(events: list[dict]) -> str:
     for e in events:
         if e["milestone"] == "stuck":
             cause = e.get("cause") or ""
-            line = ("The model provider is refusing requests, so nothing more of {who}'s can be "
-                    "saved yet." if cause.startswith("model:") else _STUCK.get(cause, ""))
+            # `model:` names an open circuit breaker (GitHub, a paper host; a model provider
+            # until 2026-12-05), kept as the stored cause an older worker still writes.
+            line = ("A service Opyt reads from is refusing requests, so nothing more of {who}'s "
+                    "can be saved yet." if cause.startswith("model:")
+                    else refusals.STUCK_WORDS.get(cause) or _STUCK.get(cause, ""))
             if line:
                 said.append(line.format(who=e["name"]))
     return ("Since the user last looked: " + " ".join(said)

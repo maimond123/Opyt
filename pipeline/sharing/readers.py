@@ -84,15 +84,15 @@ def preview(hit: dict, held: list[dict], service: str) -> dict:
         return {**out, "agent": True, "consent": [
             f"This cuts off {label}, an agent that acts as the user, and nobody else. "
             f"{others} other(s) keep their access.",
-            f"{label} can no longer search this knowledge base or change it. What it already "
+            f"{label} can no longer search this library or change it. What it already "
             f"saved or removed stays as it is.",
-            "The served copy of this knowledge base stays up.",
+            "The served copy of this library stays up.",
             f"The link {label} redeemed was already spent, so nothing it holds keeps working. "
             f"Letting it back in means a new link from `share` with `to='agent'`.",
         ]}
     return {**out, "consent": [
         f"This cuts off {label} and nobody else. {others} other(s) keep their access.",
-        "The served copy of this knowledge base stays up.",
+        "The served copy of this library stays up.",
         f"The invite {label} redeemed was already spent, so nothing they hold keeps "
         f"working. Letting them back in means a new `share` link.",
     ]}
@@ -110,22 +110,22 @@ def revoked(hit: dict, held: list[dict], was_there: bool) -> dict:
     if is_agent(hit):
         return {**out, "agent": True,
                 "message": (f"{label} loses access on its very next request: it can no longer "
-                            f"search the knowledge base or change it. Everyone else keeps their "
+                            f"search the library or change it. Everyone else keeps their "
                             f"access.")}
     return {**out,
-            "message": (f"{label} loses access on their very next request. The knowledge base is "
+            "message": (f"{label} loses access on their very next request. The library is "
                         f"still shared with everyone else.")}
 
 
 def _no_such_reader(held: list[dict], wanted: str) -> dict:
     return {"status": "no_such_reader",
             "readers": roster(held),
-            "message": (f"nobody holding access to this knowledge base is called "
+            "message": (f"nobody holding access to this library is called "
                         f"{wanted!r}. The current readers are listed in `readers` — pass a "
                         f"`label` or an `id` from that list. An unlabelled reader is one "
                         f"who was invited without a `for_whom`.")
             if held else
-            "nobody holds access to this knowledge base, so there is no one to cut off."}
+            "nobody holds access to this library, so there is no one to cut off."}
 
 
 def _ambiguous(hits: list[dict], wanted: str) -> dict:

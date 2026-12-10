@@ -1,12 +1,13 @@
 """Search and open over plain HTTP, read in pages.
 
 `reading` pages for the connector already. These hold that the two HTTP routes pass an `offset`
-through, so a plain-HTTP reader is not stopped at 25 results or at the first 60,000 characters,
+through, so a plain-HTTP reader is not stopped at 25 results or at the first part of a text,
 and that a request with no `offset` is answered as it always was: an install's own reads of a
 shared library send none.
 """
 from __future__ import annotations
 
+from pipeline import answer_size
 from pipeline.retrieval import reads
 from service import db, reading, usage
 
@@ -58,6 +59,7 @@ def test_a_search_with_no_offset_is_answered_as_it_always_was(svc, monkeypatch):
     `offset: null` is sending none."""
     monkeypatch.setattr(reading, "K_MAX", 2)
     want = reads.run_kb_search(QUERY, k=2, kb=svc.owner)
+    del want["next_offset"]
 
     for body in ({}, {"offset": None}):
         got = _search(svc, k=9, **body)
@@ -81,12 +83,12 @@ def test_a_search_offset_past_the_depth_says_so_and_is_not_counted(svc):
 # ── open ─────────────────────────────────────────────────────────────────────────
 
 def test_a_long_item_is_read_whole_in_pages(svc, monkeypatch):
-    monkeypatch.setattr(reading, "OPEN_CHARS_MAX", 8)
-    whole = reads.kb_open("substack:post1", kb=svc.owner)["raw"]
+    monkeypatch.setattr(answer_size, "TEXT_PART", 8)
+    whole = reads.kb_open("substack:post1", kb=svc.owner, offset=None)["raw"]
     assert len(whole) > 16, "the fixture item must be longer than two pages"
 
     first = _open(svc, "substack:post1")
-    assert first["raw"] == whole[:8] and first["next_offset"] == 8
+    assert whole.startswith(first["raw"]) and first["next_offset"] == len(first["raw"]) <= 8
     text, page = first["raw"], first
     while page["next_offset"] is not None:
         page = _open(svc, "substack:post1", offset=page["next_offset"])

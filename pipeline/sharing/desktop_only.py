@@ -10,5 +10,4 @@ from __future__ import annotations
 
 SENTENCE = ("Some things only work in the desktop app where Opyt is installed, not in "
             "claude.ai, ChatGPT or their phone apps: setting up Opyt, connecting X or Substack, "
-            "picking people from who you follow, searching X and Substack live, reviewing new "
-            "finds on your topics, and reading a paper's full text.")
+            "and reading a paper's full text in the chat.")

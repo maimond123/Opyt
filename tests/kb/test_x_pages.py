@@ -10,7 +10,7 @@ import pytest
 
 from pipeline.ingestion import x_render as xt
 from pipeline.kb import ingest_x_footprint as fp
-from pipeline.kb import footprint_photos, schema, writes
+from pipeline.kb import schema, writes
 from pipeline.platforms import sessions
 from tests.ingestion.x_client_fake import FakeXClient
 from pipeline.platforms.x import originals as x_originals
@@ -38,7 +38,6 @@ def _post(tid, *, at=None, conv=None, reply=False, text=_LONG):
 @pytest.fixture()
 def conn(kb_home, tmp_path):
     c = schema.connect(tmp_path / "opyt.db")
-    footprint_photos.init_schema(c)       # a page owes its unread photos here
     yield c
     c.close()
 
@@ -244,23 +243,22 @@ def test_replies_a_fetched_thread_already_holds_change_nothing(conn, kit, pages)
     assert _payload(conn, "xprofile:10")["thread_tail"] == tail_state.TAIL_FETCHED
 
 
-# ── the image cache ───────────────────────────────────────────────────────────────
+# ── stored image reads ────────────────────────────────────────────────────────────
 
-def test_a_page_renders_reads_written_after_its_kit_was_made(conn, kit, pages):
-    """The photo source fills the cache file while the timeline's kit lives for hours. A page
-    rendering a stale copy would drop descriptions its stored atoms already hold, rewrite them,
-    and owe the photos again."""
+def test_a_page_renders_stored_reads_and_saves_its_photo(conn, kit, pages):
+    """A page renders the chart reads stored before image reading was removed, so a re-walked
+    post hashes as its atom was written, and its photo is saved by URL either way."""
+    import json
+
     from opyt_core.paths import opyt_home
-    from pipeline import chart_read
-    from pipeline.image_cache import save_image_cache
 
     url = "https://pbs.twimg.com/media/late.jpg"
-    save_image_cache(opyt_home(), {url: chart_read.MediaRead("a late chart", "chart")
-                                   .to_cache()})
+    (opyt_home() / "image_descriptions.json").write_text(json.dumps(
+        {url: {"text": "a late chart", "kind": "chart"}}))
     served, _calls = pages
     served.append(([{**_post(10), "extendedEntities": {"media": [
         {"type": "photo", "media_url_https": url}]}}], True, None))
     _walk(conn, kit, user_id="99", handle="carol")
 
+    assert f"![photo]({url})" in schema.read_body(conn, "xprofile:10")
     assert "a late chart" in schema.read_body(conn, "xprofile:10")
-    assert conn.execute("SELECT COUNT(*) FROM oracle_x_photos").fetchone()[0] == 0

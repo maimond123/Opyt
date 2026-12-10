@@ -15,7 +15,6 @@ import pytest
 from mcp_server.forget_tools import register_forget_tools
 from mcp_server.hopper_tools import register_hopper_tools
 from mcp_server.oracle_tools import register_oracle_tools
-from mcp_server.topic_tools import register_topic_tools
 from pipeline.kb import schema
 from pipeline.oracles import reference
 from pipeline.platforms import connections
@@ -23,9 +22,9 @@ from pipeline.worker import liveness
 from service import library_writes, line
 from tests.kb.test_export import _corpus
 
-# How a write is done, and the local tools the web does not have. `latest` is a web tool, but its
-# topics are not, and no answer here is about anything else of it.
-HOW = re.compile(r"\bMacs?\b|queue|\bthe line\b|check[- ]in|onboard|(?<![\w`])oracle\("
+# How a write is done, and the local tools the web does not have, `latest` among them. `oracle` is
+# a web tool, but not its `force`.
+HOW = re.compile(r"\bMacs?\b|queue|\bthe line\b|check[- ]in|onboard|force="
                  r"|\blook\(|worker|background|latest|\binstall|served copy|\bpush\b"
                  r"|delete_atoms|source=|checked")
 
@@ -73,8 +72,7 @@ def local(tmp_path, monkeypatch):
     _corpus(conn)
     conn.close()
     registry = Registry()
-    for register in (register_hopper_tools, register_forget_tools, register_topic_tools,
-                     register_oracle_tools):
+    for register in (register_hopper_tools, register_forget_tools, register_oracle_tools):
         register(registry)
     return lambda tool, **args: json.loads(json.dumps(registry.tools[tool](**args)))
 
@@ -84,28 +82,76 @@ def local(tmp_path, monkeypatch):
 @pytest.mark.parametrize("tool, args", [
     ("hopper", {"reference": "https://example.com/a", "confirm": True}),
     ("forget", {"atom_id": "x:1", "confirm": True}),
-    ("watch", {"action": "create", "name": "Boltz-2"}),
-    ("watch", {"action": "edit", "topic_id": "t_1"}),
-    ("watch", {"action": "drop", "topic_id": "t_1"}),
-    ("add_oracle", {"reference": "@karpathy", "confirm": True}),
+    ("oracle", {"action": "confirm", "add_handles": ["@karpathy"]}),
+    ("oracle", {"action": "ingest", "canonical_ids": ["x:user:1"]}),
 ])
 def test_a_change_is_being_made_or_will_be_and_only_that_sentence_names_the_computer(tool, args):
     working = library_writes.answered(tool, args, line.Result(line.RUNNING, None))
     later = library_writes.answered(tool, args, line.Result(line.WAITING, None))
     assert working["status"] == "working" and "computer" not in working["message"]
-    assert later["status"] == "later"
-    assert later["message"].endswith("when your computer is next on.")
-    for answer in (working, later):
-        assert set(answer) == {"status", "message"} and not HOW.search(answer["message"])
+    assert not HOW.search(working["message"])
+    assert later["status"] == "later" and set(later) == {"status", "message"}
+    if tool == "oracle":      # ruled 2026-12-06: who, and the Mac, by name
+        assert later["message"].endswith("when your Mac is next on.")
+    else:
+        assert later["message"].endswith("when your computer is next on.")
+        assert not HOW.search(later["message"])
 
 
-@pytest.mark.parametrize("action", ["list", "preview"])
-def test_a_list_or_a_preview_has_nothing_to_do_later(action):
-    args = {"action": action}
-    assert library_writes.answered("watch", args, line.Result(line.WAITING, None)) == {
-        "status": "unavailable", "message": "Topics can't be shown right now."}
-    working = library_writes.answered("watch", args, line.Result(line.RUNNING, None))
-    assert working["status"] == "working" and "`status`" in working["message"]
+_AWAY = library_writes.Away(seen=1_000_000.0 - 3 * 3600, now=1_000_000.0,
+                            names={"x:user:7": "Gavin Baker"})
+
+
+@pytest.mark.parametrize("args, said", [
+    ({"action": "confirm", "canonical_ids": ["x:user:7"]},
+     "Gavin Baker will be added when your Mac is next on. It was last on 3 hours ago."),
+    ({"action": "confirm", "canonical_ids": ["x:user:7"], "add_handles": ["@patrick_oshag"]},
+     "Gavin Baker and @patrick_oshag will be added when your Mac is next on. It was last on 3 "
+     "hours ago."),
+    ({"action": "confirm", "canonical_ids": ["x:user:8"]},       # not in the served copy
+     "x:user:8 will be added when your Mac is next on. It was last on 3 hours ago."),
+    ({"action": "ingest", "canonical_ids": ["x:user:7"]},
+     "Opyt will ask again for Gavin Baker's writing when your Mac is next on. It was last on 3 "
+     "hours ago."),
+    ({"action": "ingest"},
+     "Opyt will ask again for your Oracles' writing when your Mac is next on. It was last on 3 "
+     "hours ago."),
+    ({"action": "merge", "canonical_ids": ["x:user:7", "x:user:8"]},
+     "Gavin Baker and x:user:8 will be made one Oracle when your Mac is next on. It was last on "
+     "3 hours ago."),
+    ({"action": "decline", "canonical_ids": ["x:user:7"]},
+     "Gavin Baker's websites will stay links, not pulled, when your Mac is next on. It was last "
+     "on 3 hours ago."),
+])
+def test_a_change_to_people_left_for_the_mac_names_who_and_when_it_was_last_on(args, said):
+    later = library_writes.answered("oracle", args, line.Result(line.WAITING, None), _AWAY)
+    assert later == {"status": "later", "message": said}
+
+
+@pytest.mark.parametrize("ago, said", [
+    (None, "It has not been on since Opyt was linked here."),
+    (90, "It was last on 2 minutes ago."),
+    (3600, "It was last on an hour ago."),
+    (3 * 86400, "It was last on 3 days ago."),
+])
+def test_when_the_mac_was_last_on_is_said_as_a_person_says_it(ago, said):
+    now = 1_000_000.0
+    assert library_writes.last_on(None if ago is None else now - ago, now) == said
+
+
+def test_a_confirm_left_for_the_mac_reads_when_it_was_last_on(monkeypatch):
+    """The flow gathers the last-seen time from the line and names from the served copy; with
+    no served copy the ids stand in, and the answer still goes out."""
+    async def waiting(owner, tool, args, **kw):
+        return line.Result(line.WAITING, None)
+    monkeypatch.setattr(line, "call", waiting)
+    monkeypatch.setattr(line, "last_seen", lambda owner: 1_000.0)
+    monkeypatch.setattr(library_writes.time, "time", lambda: 1_000.0 + 5 * 3600)
+    import asyncio
+    got = asyncio.run(library_writes.oracle("no-such-library", "confirm",
+                                            canonical_ids=["x:user:7"]))
+    assert got == {"status": "later", "message": "x:user:7 will be added when your Mac is next "
+                                                 "on. It was last on 5 hours ago."}
 
 
 def test_a_failed_call_gives_the_macs_reason_or_the_tools_own_sentence():
@@ -181,55 +227,72 @@ def test_an_oracle_no_longer_followed_is_answered_with_the_sentences_true_here(l
     assert done("forget", nobody, local("forget", **nobody))["status"] == "not_found"
 
 
-def test_a_new_topic_is_answered_without_the_lines_about_finds_in_latest(local):
-    args = {"action": "create", "name": "Protein design",
-            "watches": [{"name": "Boltz-2", "sources": ["github"]}], "words": ["protein design"]}
-    got = local("watch", **args)
-    assert got["status"] == "ok" and "latest" in got["first"] and "latest" in got["next"]
-
-    said = done("watch", args, got)
-    assert said == {**{k: v for k, v in got.items() if k not in ("first", "next")},
-                    "message": library_writes._FOLLOWED}
-    assert not any(HOW.search(t) for t in texts(said)), said
-
-    for action, more in (("list", {}), ("edit", {"topic_id": got["topic_id"], "name": "Proteins"}),
-                         ("drop", {"topic_id": got["topic_id"]}),
-                         ("drop", {"topic_id": "t_none"}), ("create", {"name": ""})):
-        changed = local("watch", action=action, **more)
-        assert done("watch", {"action": action, **more}, changed) == changed
-        assert not any(HOW.search(t) for t in texts(changed)), changed
-
-
-def test_a_preview_is_answered_without_the_local_hosts_check_of_the_finds(local):
-    args = {"action": "preview", "name": "Protein design", "words": ["protein design"]}
-    got = local("watch", **args)
-    assert got["status"] == "preview" and "check its finds" in got["next"]
-
-    said = done("watch", args, got)
-    assert said == {**{k: v for k, v in got.items() if k != "next"},
-                    "message": library_writes._PREVIEWED}
-    assert not any(HOW.search(t) for t in texts(said)), said
-
-
-def test_an_added_oracle_is_answered_without_where_the_pull_stands_on_the_mac(local):
-    args = {"reference": "@alice", "confirm": True}
-    got = local("add_oracle", **args)
+def test_a_confirm_is_answered_without_where_the_pull_stands_on_the_mac(local):
+    args = {"action": "confirm", "add_handles": ["@alice"]}
+    got = local("oracle", **args)
     assert "Keep your Mac open" in got["message"] and "oracle(action='progress')" in got["message"]
 
-    said = done("add_oracle", args, got)
-    assert said == {"status": "added", "name": "Alice", "canonical_id": "x:user:1",
-                    "was_already_oracle": True}
+    said = done("oracle", args, got)
+    assert said == {"status": "ok",
+                    **{k: v for k, v in got.items() if k not in ("message", "picks")}}
+    assert said["confirmed"][0]["said"] == "Alice was already one of your Oracles."
+    assert not any(HOW.search(t) for t in texts(said)), said
+
+
+def test_an_ingest_is_answered_without_where_the_pull_stands_on_the_mac(local):
+    args = {"action": "ingest", "canonical_ids": ["x:user:1"], "x_lookback": "since_last"}
+    got = local("oracle", **args)
+    said = done("oracle", args, got)
+    assert said["status"] == "ok" and "picks" not in said and "message" not in said
+    assert not any(HOW.search(t) for t in texts(said)), said
 
 
 def test_a_person_who_cannot_be_added_is_answered_with_the_local_reason(local):
-    args = {"reference": "https://github.com/karpathy", "confirm": True}
-    got = local("add_oracle", **args)
-    assert done("add_oracle", args, got) == {"status": "not_added", "message": got["error"]}
-    bad_window = {"reference": "@alice", "confirm": True, "x_lookback": "1y"}
-    assert done("add_oracle", bad_window, local("add_oracle", **bad_window))["status"] == "not_added"
+    args = {"action": "confirm", "add_handles": ["https://github.com/karpathy"]}
+    got = local("oracle", **args)
+    said = done("oracle", args, got)
+    assert said["status"] == "ok" and said["confirmed"] == []
+    assert said["refused"] == got["refused"] and said["refused"][0]["reason"]
+    bad_window = {"action": "confirm", "add_handles": ["@alice"], "x_lookback": "1y"}
+    assert done("oracle", bad_window, local("oracle", **bad_window))["status"] == "error"
     for url in ("https://github.com/karpathy", "https://x.com/karpathy",
                 "https://scholar.google.com/citations?user=abc", "https://www.youtube.com/@x"):
         assert not HOW.search(reference.unsupported_root(url) or ""), url
+
+
+@pytest.mark.parametrize("action", ["screen", "candidates", "progress", "map"])
+def test_a_list_of_people_is_the_local_answer(local, action):
+    args = {"action": action}
+    got = local("oracle", **args)
+    assert done("oracle", args, got) == got
+
+
+def test_a_stuck_step_is_kept_only_when_the_web_can_take_it():
+    """`onboard` and `force` are the Mac's; a venue's subject ask is an `oracle` call the web
+    has."""
+    topics = ("oracle(action='ingest', canonical_ids=['openalex:S7']) for the subject list, "
+              "then again with the chosen ids as scholar_topics=[...]")
+    got = {"picks": [
+        {"canonical_id": "x:user:1", "stuck": {"cause": "x_session", "step": "onboard(source='x')"}},
+        {"canonical_id": "x:user:2", "stuck": {"cause": "discovery_failed", "detail": "timeout",
+                                               "step": "oracle(action='ingest', "
+                                                       "canonical_ids=['x:user:2'], force=True)"}},
+        {"canonical_id": "openalex:S7", "stuck": {"cause": "needs_topics", "step": topics}},
+        {"canonical_id": "x:user:3", "stuck": None}]}
+    said = done("oracle", {"action": "progress"}, got)
+    assert [p["stuck"] for p in said["picks"]] == [
+        {"cause": "x_session"}, {"cause": "discovery_failed", "detail": "timeout"},
+        {"cause": "needs_topics", "step": topics}, None]
+
+
+def test_a_mac_too_old_to_run_a_tool_from_the_web_is_answered_with_update_opyt():
+    refused = {"status": "refused", "message": "Opyt does not run 'oracle' from the web."}
+    for args in ({"action": "confirm", "add_handles": ["@a"]}, {"action": "screen"}):
+        assert library_writes.answered("oracle", args, line.Result(line.FAILED, refused)) == {
+            "status": "failed", "message": library_writes._UPDATE}
+    other = {"status": "refused", "message": "Opyt does not take force for oracle from the web."}
+    assert library_writes.answered("oracle", {"action": "ingest"},
+                                   line.Result(line.FAILED, other))["message"] == other["message"]
 
 
 # ── an outcome nobody waited for, in one line ──────────────────────────────────────────
@@ -259,27 +322,32 @@ def test_a_person_who_cannot_be_added_is_answered_with_the_local_reason(local):
     ("forget", {"oracle": "Sam"}, line.DONE,
      {"status": "ambiguous", "message": "Choose one canonical_id and preview it again."},
      "Sam was not removed: Choose one canonical_id and preview it again."),
-    ("watch", {"action": "create", "name": "Boltz-2"}, line.DONE,
-     {"status": "ok", "name": "Boltz-2", "first": "…", "next": "…"}, "The topic Boltz-2 is followed."),
-    ("watch", {"action": "edit", "topic_id": "t_1"}, line.DONE, {"status": "ok", "name": "Boltz-2"},
-     "The topic Boltz-2 is changed."),
-    ("watch", {"action": "drop", "topic_id": "t_1"}, line.DONE,
-     {"status": "ok", "dropped": "Boltz-2"}, "The topic Boltz-2 is no longer followed."),
-    ("watch", {"action": "create"}, line.DONE,
-     {"status": "refused", "reason": "A topic needs a name: the subject in the user's words."},
-     "The topic was not changed: A topic needs a name: the subject in the user's words."),
-    ("watch", {"action": "preview", "name": "Boltz-2"}, line.DONE, {"status": "preview", "next": "…"},
-     "The preview of Boltz-2 is ready: `status` returns it."),
-    ("watch", {"action": "list"}, line.FAILED, {"message": "It could not be read."},
-     "The list of topics did not come: It could not be read."),
-    ("add_oracle", {"reference": "@karpathy"}, line.DONE,
-     {"added": {"canonical_id": "x:user:9", "name": "Andrej Karpathy",
-                "was_already_oracle": False}},
-     "Andrej Karpathy is added as an Oracle."),
-    ("add_oracle", {"reference": "@nobody"}, line.DONE,
-     {"error": "could not resolve '@nobody' — check the handle/URL. Nothing was written."},
-     "@nobody was not added: could not resolve '@nobody' — check the handle/URL. Nothing was "
-     "written."),
+    ("oracle", {"action": "confirm", "add_handles": ["@karpathy", "@nobody", "https://x.com/a"]},
+     line.DONE,
+     {"confirmed": [{"canonical_id": "x:user:9", "name": "Andrej Karpathy",
+                     "said": "Andrej Karpathy is new to your library, and is now an Oracle."}],
+      "refused": [{"handle": "https://x.com/a", "reason": "pass the bare @handle instead"}],
+      "unresolved": ["@nobody"], "unknown": []},
+     "Andrej Karpathy is new to your library, and is now an Oracle. https://x.com/a was not "
+     "added: pass the bare @handle instead. @nobody could not be found, so it was not added."),
+    ("oracle", {"action": "confirm"}, line.DONE,
+     {"error": "confirm needs canonical_ids=[...] (kept picks) and/or add_handles=[...]"},
+     "Your people were not changed: confirm needs canonical_ids=[...] (kept picks) and/or "
+     "add_handles=[...]"),
+    ("oracle", {"action": "ingest", "canonical_ids": ["x:user:9"]}, line.DONE,
+     {"picks": [], "needs_topics": []}, "Opyt asked again for their writing."),
+    ("oracle", {"action": "screen"}, line.DONE, {"groups": []},
+     "Your people's screen is ready: `status` returns it."),
+    ("oracle", {"action": "merge", "canonical_ids": ["x:user:9", "blog:a.com"]}, line.DONE,
+     {"merged": "blog:a.com", "name": "Ann", "said": "Ann and A are now one Oracle, Ann."},
+     "Ann and A are now one Oracle, Ann."),
+    ("oracle", {"action": "merge", "canonical_ids": ["x:user:9"]}, line.DONE,
+     {"error": "merge takes exactly two canonical_ids"},
+     "Your people were not changed: merge takes exactly two canonical_ids"),
+    ("oracle", {"action": "decline", "canonical_ids": ["x:user:9"]}, line.DONE,
+     {"declined": [{"canonical_id": "x:user:9", "name": "Ann", "sites": ["ann.dev"]}],
+      "said": "ann.dev stays a link: Opyt won't pull it or ask again."},
+     "ann.dev stays a link: Opyt won't pull it or ask again."),
 ])
 def test_an_outcome_nobody_waited_for_is_one_plain_line(monkeypatch, tool, args, state, got,
                                                         line_said):

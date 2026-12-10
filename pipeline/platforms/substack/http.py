@@ -93,6 +93,18 @@ def authed_get_json_retry(url: str, params: dict, cookies: dict, *, referer: str
     raise last or RuntimeError("authed fetch failed after retries")
 
 
+def public_get(url: str, params: dict, *, referer: str | None = None, timeout: float = 30):
+    """One anonymous GET of a public Substack JSON route; the response, unread. Every anonymous
+    Substack read goes out through here, so it identifies itself the same way. Raises on a
+    transport failure (no answer at all)."""
+    # Optional transport: import-only callers do not require it.
+    from curl_cffi import requests as cffi_requests
+    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    if referer:
+        headers["Referer"] = referer
+    return host_request(cffi_requests.get, url, params=params, headers=headers, timeout=timeout)
+
+
 def public_get_json(url: str, params: dict, *, referer: str | None = None,
                     retries: int = 3, backoff: float = 12.0):
     """GET a public Substack JSON route with no cookie at all, so the read does not spend the
@@ -103,15 +115,9 @@ def public_get_json(url: str, params: dict, *, referer: str | None = None,
     window and tries again before it calls the publication unreadable. Raises the last refusal if
     every attempt fails — the caller decides the fail-safe.
     """
-    # Optional transport: import-only callers do not require it.
-    from curl_cffi import requests as cffi_requests
-    headers = {"Accept": "application/json", "User-Agent": USER_AGENT}
-    if referer:
-        headers["Referer"] = referer
     last: Exception | None = None
     for attempt in range(retries):
-        resp = host_request(cffi_requests.get, url, params=params, headers=headers,
-                                 timeout=30)
+        resp = public_get(url, params, referer=referer)
         if resp.status_code == 200 and resp.text.strip():
             return resp.json()
         last = SubstackPublicReadError(f"HTTP {resp.status_code} from {url}")

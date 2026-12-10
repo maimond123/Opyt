@@ -7,7 +7,7 @@ from pipeline.kb.writes import write_tx
 from pipeline.worker.quota_loop import retries
 from pipeline.worker.quota_loop.source import YOURS, Outcome, Unit
 
-from pipeline.oracles.sources.inputs import image_cache, save_images
+from pipeline.oracles.sources.inputs import image_cache
 from pipeline.oracles.sources.references import capture
 from pipeline.oracles.sources.references import state
 from pipeline.oracles.sources.web.platform import platform_key
@@ -93,10 +93,7 @@ class Documents(PoolSource):
             return [], Outcome("changed")
         cache = image_cache(ctx)
         held = capture.Held()
-        try:
-            status, aid = _fetch(conn, unit.key, cache, held)
-        finally:
-            save_images(cache)
+        status, aid = _fetch(conn, unit.key, cache, held)
         with write_tx(conn, site="references.document"):
             capture.write(conn, ctx, held, lambda _aid: links)
             resolved, outcome = _settle(conn, links, status, aid, unit.key)

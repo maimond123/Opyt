@@ -85,10 +85,3 @@ def get_credential(service: str) -> str | None:
     if service not in SERVICES:
         raise ValueError(f"Unknown service: {service}. Valid: {list(SERVICES.keys())}")
     return _user_key(SERVICES[service])
-
-
-def model_access() -> bool:
-    """Does this install hold an OpenRouter key? Without one Opyt runs free: no
-    image reading, no model call of any kind. Re-read per call, so a key connected
-    mid-session counts on the next one."""
-    return get_credential("openrouter") is not None

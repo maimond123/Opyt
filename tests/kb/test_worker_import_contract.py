@@ -10,7 +10,7 @@ test:
     old shape cannot come back beside the new one;
   • imports sit at the top of the file, and both `__init__.py` files stay empty.
 
-Relative imports are resolved, as in tests/kb/test_frontier_import_contract.py, which this
+Relative imports are resolved, as in tests/kb/test_look_import_contract.py, which this
 mirrors. The retired names that are distinctive repo-wide are also guarded by `.guards.py`
 (`retired-worker-names`, `retired-worker-module-names`); the generic ones (`pick`, `execute`,
 `_wait`, …) are checked here, as definitions in the unit, where a repo-wide ban would hit
@@ -44,14 +44,17 @@ ALLOWED: dict[str, set[str]] = {
     # ── the quota loop ──
     "pipeline/worker/quota_loop/source.py": set(),
     "pipeline/worker/quota_loop/loop_state.py": {_WRITES, "pipeline.loops_db"},
+    # A source's refusal (`platforms.errors.Refused`) is the quota's wait, worded by `refusals`
+    # (docs/plans/2026-12-07-refusals-keep-their-reason.md).
     "pipeline/worker/quota_loop/retries.py": {Q + "source", _WRITES, "pipeline.timeparse",
                                               "pipeline.circuit_breaker", _LOG,
                                               "pipeline.platforms.browser.profile", _X_ORIGINALS,
-                                              _X_RATE},
+                                              _X_RATE, "pipeline.refusals",
+                                              "pipeline.platforms.errors"},
     "pipeline/worker/quota_loop/choose.py": {Q + "source"},
     "pipeline/worker/quota_loop/loop.py": {Q + "source", Q + "choose", Q + "retries",
                                            Q + "loop_state", "pipeline.sync_lock", _X_RATE,
-                                           _LOG},
+                                           _LOG, "pipeline.refusals"},
     "pipeline/worker/quota_loop/serial.py": {Q + "loop", Q + "retries", Q + "source", _LOG},
     "pipeline/worker/quota_loop/pool.py": {Q + "loop", Q + "choose", Q + "retries", Q + "source",
                                            "pipeline.host_access"},

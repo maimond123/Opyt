@@ -14,6 +14,7 @@ first pull then finds those posts present, under the same atom ids, and writes n
 from __future__ import annotations
 
 from pipeline.kb import derive
+from pipeline.kb import ingest_github
 from pipeline.ingestion.utils import log
 from pipeline.oracles import pairs
 from pipeline.oracles import registry
@@ -53,8 +54,9 @@ def result_entity_id(rec: dict) -> str | None:
     if stype == "substack":
         return derive.substack_entity_id(publication_url=url)
     if stype == "github":
-        owners = pairs.github_owners_from_links([url])
-        return f"github:{owners[0]}" if owners else None
+        # Only a GitHub source stored before OPYT stopped walking them (2026-12-05), for `forget`.
+        owner = ingest_github._github_owner(url)
+        return f"github:{owner}" if owner else None
     return None
 
 
@@ -64,8 +66,7 @@ def record_coverage(conn, oracle_id: str, results: list, *, x_since, web_since,
 
     A pull that did not happen writes nothing. `covered_from` is the window the run reached: a
     source that measured its own reach (the X timeline) says so on its record; the rest fall back
-    to the window the caller asked for. GitHub records none here; its sweep stores its own
-    frontier through `save_pull`."""
+    to the window the caller asked for."""
 
     # The head, not the caller's id: `seed_from_entities` registers the row under it, and a
     # resolve can move it just before this runs.
@@ -77,7 +78,7 @@ def record_coverage(conn, oracle_id: str, results: list, *, x_since, web_since,
     x_pairs = {key.lower(): key for etype, key in by_entity.values() if etype == "x"}
     stored = {(r.source_type, r.source_key): r
               for r in registry.list_sources(conn, canonical_ids=[oracle_id])}
-    since_for_type = {"x": x_since, "blog": web_since, "substack": web_since, "github": None,
+    since_for_type = {"x": x_since, "blog": web_since, "substack": web_since,
                       "openalex": scholar_since}
 
     for rec in results:
@@ -132,7 +133,7 @@ def record_coverage(conn, oracle_id: str, results: list, *, x_since, web_since,
 
 
 def save_pull(conn, row: registry.SourceRow, summary, outcome: str, note, *, since,
-              stamp_at: datetime | None = None, hold_stamp: bool = False) -> dict:
+              stamp_at: datetime | None = None) -> dict:
     """Persist what one pull of `row` returned, for every outcome that is not a failure: a URL
     that names nothing to walk (`skipped`), and `ingested` / `empty`. Failures (`blocked`, `error`) belong to the
     caller's retry policy and never reach here, so they move no cursor, stamp or frontier.
@@ -147,8 +148,7 @@ def save_pull(conn, row: registry.SourceRow, summary, outcome: str, note, *, sin
 
     `stamp_at` bounds the stamp from above: a walk bounded by `before` never read the top, but if
     it finished, the forward window may move up to exactly there. A walk that did not finish
-    stamps nothing. `hold_stamp` withholds the stamp whatever the rules say, for a walk its caller
-    knows is not finished (a capped GitHub sweep, continued on the next turn)."""
+    stamps nothing."""
     if outcome == "skipped":
         registry.record_pull(conn, row, last_status="skipped", stamp=True, now=registry._now())
         return {"status": "skipped", **_ident(row), "reason": note}
@@ -179,8 +179,6 @@ def save_pull(conn, row: registry.SourceRow, summary, outcome: str, note, *, sin
             f"{reached}, newer than the last pull ({row.last_pulled_at}) — claiming nothing and "
             f"not stamping, so the gap between them is still owed.")
         stamp, reached = False, None
-    if hold_stamp:
-        stamp = False
     registry.record_pull(conn, row, last_status=status, cursor_ts=cursor, covered_from=reached,
                    stamp=stamp, now=stamped_at)
     # The adapter's own counters ride along, so avoided work (and a regression in it) is visible.

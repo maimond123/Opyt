@@ -19,16 +19,16 @@ from pipeline.retrieval.peers import LOCAL_KB
 def _kb_phrase(kb_name: str, kb_label: str | None) -> str:
     """How a notice names the store: "this knowledge base" locally, the peer's label otherwise."""
     if kb_name == LOCAL_KB:
-        return "this knowledge base"
-    return kb_label or f"the knowledge base '{kb_name}'"
+        return "this library"
+    return kb_label or f"the library '{kb_name}'"
 
 
 def kb_unknown(kb: str, err: Exception, known: list[str]) -> dict:
     """The `kb=` name could not be opened. Names the registered peers so a host need not guess."""
-    tail = (f" Registered knowledge bases: {', '.join(known)}." if known
-            else " No other knowledge bases are registered on this install.")
+    tail = (f" Registered libraries: {', '.join(known)}." if known
+            else " No other libraries are registered on this install.")
     return {"code": "kb_unknown", "kb": kb, "known": known,
-            "message": f"Could not read a knowledge base named '{kb}': {err}{tail} "
+            "message": f"Could not read a library named '{kb}': {err}{tail} "
                        f"Omit `kb` to search your own."}
 
 
@@ -100,11 +100,34 @@ def insights(hits, *, resolved, filter_cost: dict, corpus_newest: str | None) ->
     return out
 
 
+def who_notices(who: str | None, resolved: list[dict] | None, *, kb_name: str,
+                kb_label: str | None) -> list[dict]:
+    """What resolving `who` came to, when it needs saying: nobody matched, or several people
+    did. Shared by a ranked search and a count (`local.LocalKB.aggregate`)."""
+    if who and not resolved:
+        whose = _kb_phrase(kb_name, kb_label)
+        return [{"code": "who_unresolved", "who": who, "kb": kb_name,
+                 "message": f"Nobody matching '{who}' is in {whose}, so no atom "
+                            f"could match. This is 'we don't track them', not 'they said "
+                            f"nothing about this'. This lookup is local-only and never "
+                            f"searches the web, so if '{who}' is a real person whose handle "
+                            f"you don't have, web-search for their X/GitHub/Substack handle "
+                            f"and retry with who=<handle> before concluding they're untracked."}]
+    if resolved and len(resolved) > 1:
+        names = ", ".join(f"{c['name'] or c['canonical_id']}" for c in resolved)
+        return [{"code": "who_multiple", "who": who,
+                 "canonical_ids": [c["canonical_id"] for c in resolved],
+                 "message": f"'{who}' matched {len(resolved)} different people ({names}), so "
+                            f"these results MIX them. Narrow with who_id= to pick one."}]
+    return []
+
+
 def query_notices(run, facts: NoticeFacts, *, tags, who, resolved,
                    filter_cost: dict, applied: dict,
                    kb_name: str, kb_label: str | None) -> list[dict]:
     """What the query did, as finished sentences meant to be repeated to the user verbatim.
-    Reports filters, resolution and truncation; never judges evidence quality (`insights` does).
+    Reports filters, resolution, truncation, and hits that hold too few of the query's words to
+    be about it (`weak_match`); the rest of evidence quality is `insights`' values.
     On a foreign read the notices that would misattribute the store are adjusted."""
     foreign = kb_name != LOCAL_KB
     whose = _kb_phrase(kb_name, kb_label)
@@ -114,10 +137,10 @@ def query_notices(run, facts: NoticeFacts, *, tags, who, resolved,
             # Not `onboard`: it sets up the reader's install, not somebody else's store.
             return [{"code": "store_empty", "kb": kb_name,
                      "message": f"{whose} has no atoms in it, so there was nothing to search. "
-                                f"That is a fact about the knowledge base you asked for, not "
+                                f"That is a fact about the library you asked for, not "
                                 f"about your own — omit `kb` to search yours."}]
         return [{"code": "store_empty", "next_tool": "onboard",
-                 "message": "The knowledge base has no atoms yet, so there was nothing to "
+                 "message": "The library has no atoms yet, so there was nothing to "
                             "search. Call `onboard` to set it up — it pulls the people you "
                             "already follow and the posts you save."}]
 
@@ -129,20 +152,7 @@ def query_notices(run, facts: NoticeFacts, *, tags, who, resolved,
                                f"back to `open()` to read one — your own store does not hold "
                                f"these atoms."})
 
-    if who and not resolved:
-        out.append({"code": "who_unresolved", "who": who, "kb": kb_name,
-                    "message": f"Nobody matching '{who}' is in {whose}, so no atom "
-                               f"could match. This is 'we don't track them', not 'they said "
-                               f"nothing about this'. This lookup is local-only and never "
-                               f"searches the web, so if '{who}' is a real person whose handle "
-                               f"you don't have, web-search for their X/GitHub/Substack handle "
-                               f"and retry with who=<handle> before concluding they're untracked."})
-    elif resolved and len(resolved) > 1:
-        names = ", ".join(f"{c['name'] or c['canonical_id']}" for c in resolved)
-        out.append({"code": "who_multiple", "who": who,
-                    "canonical_ids": [c["canonical_id"] for c in resolved],
-                    "message": f"'{who}' matched {len(resolved)} different people ({names}), so "
-                               f"these results MIX them. Narrow with who_id= to pick one."})
+    out += who_notices(who, resolved, kb_name=kb_name, kb_label=kb_label)
 
     if run.candidates == 0 and not (who and not resolved):
         out.append({"code": "filters_matched_nothing", "filter_cost": filter_cost,
@@ -176,11 +186,57 @@ def query_notices(run, facts: NoticeFacts, *, tags, who, resolved,
                                f"{'They were' if n != 1 else 'It was'} excluded — drop "
                                f"date_from/date_to to include {'them' if n != 1 else 'it'}."})
 
-    if run.ranked > len(run.hits):
-        out.append({"code": "results_truncated", "ranked": run.ranked, "showing": len(run.hits),
-                    "message": f"Showing the top {len(run.hits)} of {run.ranked} atoms that "
-                               f"scored; raise k to see more."})
+    # `results_truncated` is a page's, not the query's: `local._one_page` places it here.
+    if weak_match(run.hits):
+        out.append({"code": "weak_match",
+                    "message": "Most of these results hold no more than half of the search "
+                               "words, so this library may not cover the subject. Each hit's "
+                               "`matched` lists the words it holds."})
     return out
+
+
+def results_truncated(start: int, showing: int, ranked: int, at_least: bool,
+                      next_offset: int | None) -> dict:
+    """One page of a search showed less than matched: which results it holds and how to get the
+    next ones. `at_least`: the ranking stopped collecting at its pool
+    (`SearchRun.pool_saturated`), so `ranked` is a floor; an exact total needs a count, which
+    takes filters and no words."""
+    shown = (f"Showing results {start + 1}-{start + showing} of {matched_phrase(ranked, at_least)}"
+             f" that matched.")
+    then = (f" Pass offset={next_offset} for the next ones, or narrow the search."
+            if next_offset is not None else "")
+    return {"code": "results_truncated", "ranked": ranked, "at_least": at_least,
+            "showing": showing, "message": shown + then + count_tail(at_least)}
+
+
+def matched_phrase(ranked: int, at_least: bool) -> str:
+    """How many matched, as a reader should take it: a floor when the ranking stopped at its
+    pool."""
+    return f"at least {ranked}" if at_least else str(ranked)
+
+
+def count_tail(at_least: bool) -> str:
+    """Where an exact total comes from, said only when `ranked` is a floor."""
+    return (" For an exact total, search(count=True) counts every item a set of filters (who, "
+            "source_type, what_kind, tags, dates) matches; it does not count by words."
+            if at_least else "")
+
+
+# A query this many words long or longer can be judged on how many of them its hits hold.
+WEAK_MATCH_MIN_WORDS = 3
+
+
+def weak_match(hits) -> bool:
+    """Whether a word search's hits look like word matches rather than the subject: the query
+    has at least `WEAK_MATCH_MIN_WORDS` words and at most half of the hits hold more than half
+    of them. A whole item is long, so most hold one or two stray words of any query; "more than
+    one word" never fired on a real library. This threshold was picked on 34 judged queries
+    (`scripts/search_judged.py`)."""
+    words = hits[0].of if hits else None
+    if not words or words < WEAK_MATCH_MIN_WORDS:
+        return False
+    strong = sum(1 for h in hits if len(h.matched or []) * 2 > words)
+    return strong * 2 <= len(hits)
 
 
 def _cost_sentence(filter_cost: dict, applied: dict) -> str:
@@ -198,22 +254,14 @@ def trace(run, applied: dict, kb_name: str) -> dict:
     """Values about what the engine did, for the host's reasoning — never recited."""
     scope = (f" ({run.candidates} passed filters)" if run.candidates is not None
              else " (whole store searched)")
-    out = {
+    ranked = f"at least {run.ranked}" if run.pool_saturated else str(run.ranked)
+    return {
         "kb": kb_name,                      # which store answered — "me" or a peer's name
         "candidates": run.candidates,       # None = unfiltered whole store, ≠ 0
-        "ranked": run.ranked,
-        "showing": f"{len(run.hits)} of {run.ranked} ranked{scope}",
+        "ranked": run.ranked,               # a floor when `pool_saturated`
+        "showing": f"{len(run.hits)} of {ranked} ranked{scope}",
         "fts_query": run.fts_query,         # the rewritten OR-of-tokens; None if nothing ran
         "filters": applied,
         "pool_saturated": run.pool_saturated,
     }
-    if run.cutoff is not None:   # absent, not zeroed, when nothing was cut
-        out["cutoff"] = run.cutoff
-    return out
 
-
-def frontier_block_failed(error: str) -> dict:
-    """The frontier list beside a default search could not be built; the main list stands."""
-    return {"code": "frontier_block_failed", "error": error,
-            "message": "The frontier list could not be built for this query; "
-                       "the results below are the human-attested ones only."}

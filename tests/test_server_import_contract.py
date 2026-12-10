@@ -37,23 +37,22 @@ ALLOWED: dict[str, set[str]] = {
                            "pipeline.worker.registry", "pipeline.ingestion.utils"},
     "mcp_server/build.py": {M + "instructions", M + "rider_hook"},
     "mcp_server/instructions.py": set(),
-    "mcp_server/rider_hook.py": {M + "riders", M + "rider_rules"},
-    "mcp_server/riders.py": {M + "rider_rules", M + "offers", "pipeline.arrivals.notice",
-                             "pipeline.model_routing",
+    # Both measure an answer against a client's limit
+    # (docs/plans/2026-12-07-answers-fit-the-client.md).
+    "mcp_server/rider_hook.py": {M + "riders", M + "rider_rules", "pipeline.answer_size"},
+    "mcp_server/riders.py": {M + "rider_rules", M + "offers", "pipeline.answer_size",
                              "pipeline.curation.still_scoring", "pipeline.curation.imports",
                              "pipeline.retrieval.new_material", "pipeline.oracles.freshness",
                              "pipeline.kb.schema", "pipeline.onboarding.optional_keys",
                              "pipeline.oracles.milestones", "pipeline.oracles.told",
-                             "pipeline.sharing.share_back", "pipeline.sharing.page_words",
-                             "pipeline.timeparse"},
+                             "pipeline.sharing.share_back", "pipeline.sharing.page_words"},
     "mcp_server/rider_rules.py": set(),
     "mcp_server/offers.py": {M + "rider_rules", "opyt_core.paths",
                              "pipeline.kb.derive", "pipeline.kb.schema",
                              "pipeline.oracles.mentions", "pipeline.oracles.people_map",
                              "pipeline.oracles.probe_store",
                              "pipeline.oracles.ranking", "pipeline.oracles.roster",
-                             "pipeline.retrieval.corpus_census", "pipeline.retrieval.rank",
-                             "pipeline.topics.store"},
+                             "pipeline.retrieval.corpus_census", "pipeline.retrieval.rank"},
 }
 
 # The server's own modules: only the rows above import them (server → build → hook → riders).

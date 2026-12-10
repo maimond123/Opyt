@@ -127,13 +127,13 @@ def naps() -> dict:
 
 
 def holds_the_line_through_a_slow_call() -> dict:
-    """The real `line` job against a stand-in service that hands over one `watch` call, whose
+    """The real `line` job against a stand-in service that hands over one `forget` call, whose
     body takes two seconds. `call-began` is written when the body starts, `call-ended` when it
     returns and `call-answered` if its answer is posted, so a test can stop the job mid-call and
     read back what became of the call."""
     from mcp_server import line
+    from pipeline.forget import request
     from pipeline.sharing import client
-    from pipeline.topics import create
 
     handed = []
 
@@ -141,18 +141,19 @@ def holds_the_line_through_a_slow_call() -> dict:
         if handed:
             time.sleep(60)
         handed.append(True)
-        return {"call": {"id": "c1", "tool": "watch", "args": {"action": "list"}}}
+        return {"call": {"id": "c1", "tool": "forget",
+                         "args": {"atom_id": "x:never-stored", "confirm": True}}}
 
-    def slow_listing(conn):
+    def slow_forget(**kwargs):
         (_home() / "call-began").write_text("1")
         time.sleep(2.0)
         (_home() / "call-ended").write_text("1")
-        return {"status": "ok", "topics": []}
+        return {"status": "not_found", "scope": "atom"}
 
     def line_answer(acct, call_id, ok, answer):
         (_home() / "call-answered").write_text("1")
         return {"recorded": True}
 
-    client.line_next, client.line_answer, create.listing = line_next, line_answer, slow_listing
+    client.line_next, client.line_answer, request.forget = line_next, line_answer, slow_forget
     return line.run()
 

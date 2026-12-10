@@ -34,32 +34,38 @@ def _call(row: dict, path: str, payload: dict | None = None, *, method: str = "p
                 "access.") from e
         if e.status == 404:
             raise peers.PeerUnavailable(
-                "this knowledge base has not arrived on the service yet — its owner shared it, "
+                "this library has not arrived on the service yet — its owner shared it, "
                 "and the copy usually lands within a minute or two of them doing so. Nothing is "
                 "wrong with this install; try again shortly.") from e
         raise peers.PeerUnavailable(f"the service answered {e.status}: {e.detail}") from e
 
 
 class ServedKB:
-    """A knowledge base served by the sharing service, from its peer registry row. There is no
-    served `feed`: the only caller of the feed is the service itself, reading its own exports."""
+    """A knowledge base served by the sharing service, from its peer registry row."""
 
     def __init__(self, row: dict):
         self.row = row
 
-    def search(self, query: str, *, k: int, **filters) -> dict:
-        """POST the search and return the envelope verbatim. `filters` are the `SearchBody`
-        field names, sent unnormalized."""
-        return _call(self.row, "search", {"query": query, "k": k, "as_kb": self.row["name"],
-                                          **filters})
+    def search(self, query: str | None, *, k: int, offset: int = 0, **filters) -> dict:
+        """POST the search and return the envelope verbatim: the service cuts the page.
+        `filters` are the `SearchBody` field names, sent unnormalized."""
+        return _call(self.row, "search", {"query": query, "k": k, "offset": offset,
+                                          "as_kb": self.row["name"], **filters})
 
-    def open_atom(self, atom_id: str) -> dict:
-        return _call(self.row, "open", {"atom_id": atom_id, "as_kb": self.row["name"]})
+    def open_atom(self, atom_id: str, query: str | None = None,
+                  offset: int | None = 0) -> dict:
+        """A served store reads no website: `query` is for your own store's links only. The
+        service cuts the part from `offset`; a whole text is never asked of it."""
+        del query
+        return _call(self.row, "open", {"atom_id": atom_id, "as_kb": self.row["name"],
+                                        "offset": offset or 0})
 
     def aggregate(self, scope: dict | None, sample: int = 0) -> dict:
-        """The wire body has no `sample`, so a served aggregate carries no `corpus_sample`."""
+        """The search route's count mode, the scope's filters as its body. The wire body has no
+        `sample`, so a served count carries no `corpus_sample`."""
         del sample
-        return _call(self.row, "aggregate", {"scope": scope, "as_kb": self.row["name"]})
+        return _call(self.row, "search", {**(scope or {}), "count": True,
+                                          "as_kb": self.row["name"]})
 
     def close(self) -> None:
         """Nothing held open between requests."""

@@ -1,6 +1,6 @@
 """
 service/owner_tools.py — the tools this service answers by itself for a library's owner: its
-status, a reader view of sources, an invite, and cutting one reader off.
+status, a reader view of sources and the list of them, an invite, and cutting one reader off.
 
 Each is one flow with two thin entries: the connector's tool, for an owner signed in with Google
 (`connector.py`), and a `/v1/library/…` route, for the owner's agent holding an agent key
@@ -16,10 +16,11 @@ import os
 import time
 from urllib.parse import urlparse
 
+from pages import listing, make, store
 from pipeline.retrieval import reads
 from pipeline.sharing import agent_invite, invite, page_words, readers
-from service import grants, library_writes, publications, reading, tokens
-from service.pages import make, store
+from service import db, grants, library_writes, publications, reading, tokens
+from service.pages import store as box_pages
 
 BASE_URL_ENV = "OPYT_SERVICE_BASE_URL"
 SETUP_URL = "https://useopyt.com/connector.html"
@@ -45,24 +46,50 @@ def reader_view(owner: str, reader: str, atom_ids: list[str] | None, title: str 
     """Make a page of `answer` and `atom_ids` from `owner`'s served copy, or take down the one
     `delete` links to. Each item on a page is counted as a read."""
     if delete:
-        page_id = urlparse(delete.strip()).path.rstrip("/").rsplit("/", 1)[-1]
-        if not store.delete(owner, page_id):
+        with db.opened() as conn:
+            deleted = store.delete(conn, owner, _page_id(delete))
+        if not deleted:
             return {"status": "not_found", "message": "this library made no page with that "
-                                                      "link: it may have expired already."}
+                                                      "link: it may be taken down already."}
         return {"status": "deleted",
-                "message": "Taken down. The link now says the page has expired."}
+                "message": "Taken down. The link now says the page is gone."}
     items, missing = _served_items(owner, reader, atom_ids or [])
     if not items:
         return {"status": "not_found", "missing": missing,
                 "message": "none of these ids is in the user's library, so there is no page "
                            "to make. Pass the `atom_id` of search hits or open results."}
     try:
-        made = make.create(owner, items, title, note, answer, time.time())
+        with db.opened() as conn:
+            made = make.create(conn, owner, items, title, note, answer, time.time(),
+                               fetch_pdfs=box_pages.has_room())
     except make.Refused as e:
         return {"status": "refused", "message": str(e)}
     return {"status": "made", "url": base_url() + made["path"],
             **({"missing": missing} if missing else {}),
-            "message": page_words.made_message(made["days"], missing)}
+            "message": page_words.made_message(missing)}
+
+
+def name_page(owner: str, link: str, title: str | None, note: str | None,
+              answer: str | None) -> None:
+    """Give the page at `link`, which `owner`'s Mac just made for a web call, the host's title,
+    note and answer (`make.name`)."""
+    with db.opened() as conn:
+        make.name(conn, owner, _page_id(link), title, note, answer)
+
+
+def _page_id(link: str) -> str:
+    return urlparse(link.strip()).path.rstrip("/").rsplit("/", 1)[-1]
+
+
+def reader_views(owner: str) -> dict:
+    """Every reader view `owner`'s library has made, from any computer or phone, newest first:
+    `{status, pages}`. The Mac's `reader_views` asks the box for this same answer
+    (`GET /v1/pages`), so both list a page the same way."""
+    with db.opened() as conn:
+        held = store.owned(conn, owner)
+    pages = [listing.summary(page, n, base_url()) for page, n in held]
+    return {"status": "listed", "pages": pages,
+            "message": page_words.listed_message(len(pages))}
 
 
 def share(owner: str, confirm: bool, for_whom: str | None, agent: bool) -> dict:

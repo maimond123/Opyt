@@ -148,7 +148,7 @@ def build_export(out_path: Path | str) -> dict:
         src.close()
     if not ingested:
         raise ValueError(
-            "this store holds nothing yet, so there is no knowledge base to export. Run "
+            "this store holds nothing yet, so there is no library to export. Run "
             "`onboard` (or any ingest) first.")
 
     conn = sqlite3.connect(str(tmp))

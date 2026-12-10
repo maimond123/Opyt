@@ -7,9 +7,9 @@ from dataclasses import dataclass
 from opyt_core.paths import opyt_home
 from pipeline.curation import saved_items
 from pipeline.curation.bookmarks import is_teaser
-from pipeline.image_cache import load_image_cache
 from pipeline.ingestion.x_render import _article_shape, tweet_to_markdown
-from pipeline.kb import derive, ingest_x, link_cards, vision
+from pipeline.kb import derive, ingest_x, link_cards
+from pipeline.kb.image_reads import attach_cached, load_image_cache
 from pipeline.kb.ingest_common import changed_hash
 from pipeline.platforms.x import conversation as x_conversation
 from pipeline.worker.quota_loop.source import YOURS, Outcome
@@ -55,9 +55,8 @@ class Bookmarks(Source):
         norm = copy.deepcopy(kept.data if kept else focal)
         if focal.get("article") and _article_shape(focal["article"])[1]:
             norm = {**norm, "article": focal["article"]}
-        # The saved-images source read the photos into the cache and left this re-save to render
-        # them (it waits for that), so the post is rewritten once for both.
-        vision.attach_cached(norm, load_image_cache(opyt_home()))
+        # The stored photo reads, so the re-save hashes the same as the post's first save.
+        attach_cached(norm, load_image_cache(opyt_home()))
         chain = [norm if str(t.get("id")) == work.root else t
                  for t in x_conversation.reconstruct_chain(page, work.root)]
         cards = link_cards.load(conn)

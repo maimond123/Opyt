@@ -44,9 +44,7 @@ FILL_FROM_INTERESTS = (
     "them the strong finds, each with its `cite` link, and save the ones they pick (`hopper`) — "
     "nothing enters the store without their say-so. Recurring authors are people to offer: "
     "confirm the accepted ones with `oracle(action='confirm', add_handles=['https://…'])`. "
-    "Web-search the landscape yourself only for a subject you can pull no name out of. "
-    "Following a topic is NOT an onboarding move: it comes later, once there is material the "
-    "user has actually read.")
+    "Web-search the landscape yourself only for a subject you can pull no name out of.")
 
 
 # The roots the user names: no login, so answering one returns the question to put and the call
@@ -68,12 +66,8 @@ NAMED_ROOTS = {
         "and pass the page you find. If the name is ambiguous, ask the user to pick between the "
         "real candidates (\"the Caltech chemist?\") — never send them off to fetch an "
         "identifier.\n"
-        "• **A subject** — interests, not commitments (NO onboarding "
-        "surface sets up a topic to follow, this root included — a user typing what they are "
-        "into is not asking for one, whatever word they clicked to get here). Fill the store "
-        "instead. " + FILL_FROM_INTERESTS + " You may mention ONCE that OPYT can also follow a "
-        "subject for them later, after they have read some of what is now in the store — and "
-        "leave it at that."),
+        "• **A subject** — interests, not commitments. Fill the store with it. "
+        + FILL_FROM_INTERESTS),
     "blog": (
         "Ask which site — a blog, a newsletter, or a personal site — then "
         "`oracle(action='confirm', add_handles=['https://…'])` with the URL. Any http home "

@@ -287,7 +287,7 @@ def _render_media(tweet: dict) -> str:
             url = m.get("media_url_https") or m.get("url", "")
             if url:
                 parts.append(f"![photo]({url})\n")
-                # The ingest layer's VLM description is what makes an image-borne post searchable.
+                # A chart read stored before image reading was removed (`kb/image_reads.py`).
                 desc = m.get("description")
                 if desc:
                     parts.append(f"*Image:* {desc}\n")
@@ -337,10 +337,10 @@ def tweet_to_markdown(
     thread_tweets: Full ordered list of tweets in the thread (root → last reply).
                    Only supplied when len > 1 (i.e., this is actually a thread).
     source:        Provenance stamped into frontmatter `source:` — "x-profile" (default),
-                   "x-bookmark", "x-watch" (a topic's watch found it) or "x-probe".
+                   "x-bookmark" or "x-probe".
                    Frontmatter is part of the stored snapshot, so this is indexed too.
     footer_label:  Leading word of the footer line ("Profile extract" / "Bookmarked" /
-                   "Found by a watch" / "Candidate probe"), matching whichever `source` the
+                   "Candidate probe"), matching whichever `source` the
                    caller passed.
     """
     author   = root_tweet.get("author", {})

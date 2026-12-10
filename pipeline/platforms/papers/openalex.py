@@ -28,7 +28,7 @@ _OPENALEX_API = f"{_OPENALEX_HOST}/works"
 _OPENALEX_SELECT = ("id,doi,title,publication_date,authorships,abstract_inverted_index,"
                     "primary_location,best_oa_location,type,cited_by_count")
 # The two orders a works search is asked in; which one a window deserves is the caller's
-# decision (`frontier/openalex_candidates.sort_for`).
+# decision (`look/openalex_candidates.sort_for`).
 NEWEST, MOST_CITED = "publication_date:desc", "cited_by_count:desc"
 
 
@@ -269,26 +269,10 @@ class OpenAlexClient(BreakerBacked):
         """
         return self._call(f"/authors/orcid:{_bare_orcid(orcid)}", {"select": AUTHOR_SELECT})
 
-    def year_counts(self, openalex_id: str, *, topics: str | None = None) -> dict[int, int]:
-        """`{year: n_works}` over this id's corpus, in one call.
-
-        Lets the lookback question carry real numbers. `topics` narrows it to the same works the
-        pull will take, so the counts are post-filter.
-        """
-        payload = self._call("/works", {"filter": works_filter(openalex_id, topics=topics),
-                                        "group_by": "publication_year"})
-        out: dict[int, int] = {}
-        for row in _listed(payload, "group_by"):
-            try:
-                out[int(row["key"])] = int(row["count"])
-            except (KeyError, TypeError, ValueError):
-                continue
-        return out
-
     def topic_counts(self, openalex_id: str) -> list[dict]:
         """`[{id, name, count}]` over this id's whole corpus, biggest first, in one call.
 
-        Unfiltered by topic, unlike `year_counts`: this is the list the user picks from. OpenAlex
+        Unfiltered by topic: this is the list the user picks from. OpenAlex
         returns at most 200 groups. `key` arrives as a full URL and is stripped to the bare id.
         """
         payload = self._call("/works", {"filter": works_filter(openalex_id),

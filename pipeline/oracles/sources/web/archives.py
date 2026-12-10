@@ -30,7 +30,7 @@ from pipeline.worker.quota_loop.source import RetryRows
 from pipeline.oracles.sources.pair_rows import pair_key
 from pipeline.oracles.sources import pair_rows
 
-WEB_TYPES = ("substack", "blog", "github", "openalex")
+WEB_TYPES = ("substack", "blog", "openalex")
 
 
 # ── a pair ────────────────────────────────────────────────────────────────────────
@@ -187,14 +187,14 @@ class WebNewPosts(PoolSource):
     def _rows(self, conn, now: datetime) -> list[registry.SourceRow]:
         asks = asks_by_head(conn)
         return [r for r in pair_rows.walked(conn, WEB_TYPES)
-                if (windows.walking(r) or windows.is_stale(r, now))
+                if windows.is_stale(r, now)
                 and not windows.owed_on_ask(r, asks.get(r.canonical_id))
                 and not windows.waits_for_an_ask(r, asks.get(r.canonical_id))]
 
     def candidates(self, conn, now):
         rows = [r for r in pair_rows.free(self._rows(conn, now), now)
                 if not self.health.paused(platform.platform_key(r.source_type, r.source_key), now)]
-        for row in sorted(rows, key=lambda r: (windows.walking(r), windows.staleness_hours(r, now)), reverse=True):
+        for row in sorted(rows, key=lambda r: windows.staleness_hours(r, now), reverse=True):
             parent = pair_unit(row, ("pair", row))
             yield from archive_run.offer(conn, parent, now)
 
@@ -239,10 +239,7 @@ def begin_walk(conn, url, *, parent, source_type, **kwargs):
 
 
 def _begin_pair(conn, unit, row, since):
-    url = f"https://github.com/{row.source_key}" if row.source_type == "github" else row.source_key
-    if row.source_type == "github" and (windows.walking(row) or row.last_pulled_at is None):
-        since = None
-    summary = archive_run.begin(conn, unit, row.source_type, url, author_name=row.name,
+    summary = archive_run.begin(conn, unit, row.source_type, row.source_key, author_name=row.name,
                                 since=since, topics=row.topic_filter)
     if summary is None:
         result = coverage.save_pull(conn, row, {}, "skipped", "invalid source URL", since=since)

@@ -4,7 +4,7 @@ archive walk that pulls it, begun under the caller's unit (`begin`).
 
 One source → one route:
 
-  blog / substack / github → begin → resolve
+  blog / substack          → begin → resolve
   scholar / orcid          → not built (needs a profile→publication resolver)
 
 Every source arriving here is one discovery was sure of or the user picked, so
@@ -24,7 +24,7 @@ from typing import Callable
 from pipeline.ingestion.utils import log
 from pipeline.kb import resolve
 
-_WALKED = ("blog", "substack", "github")
+_WALKED = ("blog", "substack")
 
 
 def onboard_footprint(conn: sqlite3.Connection, oracle_id: str, sources: list[dict], *,
@@ -69,12 +69,12 @@ def onboard_footprint(conn: sqlite3.Connection, oracle_id: str, sources: list[di
             _record(url, stype, "unsupported", f"no atom-KB footprint adapter for {stype!r}")
             continue
 
-        # 2. Blog / Substack / GitHub → its walk.
+        # 2. Blog / Substack → its walk.
         try:
-            kw = {"handle": meta.get("handle")} if stype != "github" else {}
-            started = begin(conn, url, author_name=author_name, since=since, **kw)
+            started = begin(conn, url, author_name=author_name, since=since,
+                            handle=meta.get("handle"))
             if started is None:
-                _record(url, stype, "skipped", "no walkable site, publication or repo in url")
+                _record(url, stype, "skipped", "no walkable site or publication in url")
                 continue
             # The walk's start upserts the source's entity: resolve folds it in now.
             resolve.resolve_entities(conn)
@@ -85,7 +85,7 @@ def onboard_footprint(conn: sqlite3.Connection, oracle_id: str, sources: list[di
             log(f"[onboard] {stype} first pull failed for {url}: {type(e).__name__}: {e}")
             _record(url, stype, "error", f"{type(e).__name__}: {e}")
 
-    # What the MCP `add_oracle`/`oracle` tool hands the model, i.e. what the user is told.
+    # What the MCP `oracle` tool hands the model, i.e. what the user is told.
     return {
         "oracle_id": oracle_id,
         "ingested": sum(1 for r in results if r["action"] == "ingested"),

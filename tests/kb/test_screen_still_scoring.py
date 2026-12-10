@@ -13,8 +13,11 @@ def platforms(monkeypatch):
     def set_(x=False, substack=False, pending=()):
         monkeypatch.setattr(connections, "_connected_x", lambda: x)
         monkeypatch.setattr(connections, "_connected_substack", lambda: substack)
-        monkeypatch.setattr(collectors, "curation_pending",
-                            lambda connected: sorted(set(pending) & connected))
+        def curation(connected):
+            on = sorted(set(pending) & connected)
+            return collectors.Curation(on, {}, unread=[
+                key for key, (platform, _walk) in collectors.CLOCKS.items() if platform in on])
+        monkeypatch.setattr(collectors, "curation", curation)
     return set_
 
 

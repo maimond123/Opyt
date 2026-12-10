@@ -19,6 +19,7 @@ from fastmcp.tools.base import ToolResult
 
 from mcp_server import riders
 from mcp_server.rider_rules import Call
+from pipeline import answer_size
 
 
 def bind(parameters: dict, arguments: dict) -> dict:
@@ -51,6 +52,10 @@ class RiderHook(Middleware):
         # stderr, never stdout: stdout is the stdio JSON-RPC transport.
         print(f"[tools] {label}: tool {answered - started:.1f}s, "
               f"riders {time.monotonic() - answered:.1f}s", file=sys.stderr, flush=True)
+        # Every tool cuts its answer to fit; one that did not shows here.
+        if (chars := answer_size.size(attached)) > answer_size.CLIENT_MAX:
+            print(f"[tools] {label}: answer of {chars:,} characters is past the "
+                  f"{answer_size.CLIENT_MAX:,} a client takes", file=sys.stderr, flush=True)
         if attached is answer:
             return result
         return ToolResult(structured_content=attached, meta=result.meta)

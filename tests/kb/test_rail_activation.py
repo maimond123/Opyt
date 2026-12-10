@@ -26,20 +26,8 @@ import pytest
 from pipeline.worker import job_queue
 from pipeline.worker.job_queue import RailJobStore
 from pipeline.worker.registry import RAILS
+from pipeline.kb import schema
 from pipeline.oracles import admit
-
-
-class _MCP:
-    """The two-line stand-in for FastMCP that every tool-registration test in this repo uses."""
-
-    def __init__(self):
-        self.tools = {}
-
-    def tool(self, **kw):
-        def deco(fn):
-            self.tools[fn.__name__] = fn
-            return fn
-        return deco
 
 
 @pytest.fixture()
@@ -72,11 +60,7 @@ PRODUCERS = {
                          "connected platform whose collectors are due or whose saved-list walk "
                          "never began (onboarding.kickoff._queue_curation_walk, _wake_scrapers). "
                          "Inside the process, a collector that lands a unit wakes scouting "
-                         "(LoopProcess wakes idle consumers). AND standing queries added "
-                         "(frontier.chain.queries_added): a topic's watches, written by "
-                         "`watch` create or edit (topics.store.add_watches). AND the host keeping "
-                         "finds (frontier.chain.finds_kept): their admission is the queue inside "
-                         "the same process. AND a durable share grant "
+                         "(LoopProcess wakes idle consumers). AND a durable share grant "
                          "(sharing.share: push_gate.owe, then the wake)",
     "line":              "this install sharing: every publishing pass enrolls the home "
                          "(sharing.publishing.Publications.record, job_queue.enroll), which "
@@ -84,6 +68,10 @@ PRODUCERS = {
                          "shared has no row. AND the Google connection finishing "
                          "(sharing.link.run), which wakes it at once. Stopped by the worker's "
                          "restart, it asks for itself (mcp_server.line.run)",
+    "pages":             "a reader view made from this Mac (sharing.page.make, "
+                         "job_queue.request_now), or the list of them asked for "
+                         "(sharing.page.listing, job_queue.enroll); then its own six-hour "
+                         "cadence",
 }
 
 
@@ -96,48 +84,25 @@ def test_every_registry_rail_has_a_producer():
     )
 
 
-# ── a watch wakes the searches ──────────────────────────────────────────────────
+# ── a confirmed Oracle wakes the scrapers ───────────────────────────────────────
 
-def _watch_tool():
-    """The `watch` tool, registered on the stand-in."""
-    from mcp_server import topic_tools
-
-    m = _MCP()
-    topic_tools.register_topic_tools(m)
-    return m.tools["watch"]
-
-
-def _watch(watch) -> dict:
-    return watch(action="create", name="Agent payments",
-                 watches=[{"name": "x402", "sources": ["github"]}])
+def _confirm(monkeypatch) -> dict:
+    """Confirm one Oracle in this home's store: the producer every pull starts from."""
+    monkeypatch.setattr(connections, "_connected_x", lambda: True)
+    conn = schema.connect()
+    try:
+        schema.upsert_entity(conn, "x:user:1", name="Carol", profile={"handle": "carol"})
+        return admit.confirm_picks(conn, canonical_ids=["x:user:1"], add_handles=None)
+    finally:
+        conn.close()
 
 
-def test_a_topics_watch_schedules_the_rail_that_re_runs_it(queue, kb_home):
-    """A watch must not stop at its first pull. Creating one writes a standing query and runs one
-    scoped pull in-process; without a scheduled row the query is active and `rail_jobs.db` is
-    empty, so nothing would ever run it again — a watch frozen at its first pull reads exactly
-    like one finding nothing new.
-
-    The row wakes the scrapers process, whose searches source owes the new pairs their first pull
-    and, through their cadence, every repeat after it.
-    """
-    out = _watch(_watch_tool())
-
-    assert [w["name"] for w in out["watches"]] == ["x402"] and queue == ["scrapers"]
-    job = RailJobStore().get(LOCAL_HOME_ID, "scrapers")
-    assert job is not None, (
-        "the event that starts a pull must be the event that schedules its repeat; without a row "
-        "this watch is pulled once and never again"
-    )
-    assert job.due_at <= time.time(), "the row is the first pull — it must be due now"
-
-
-def test_the_repeat_never_postpones_work_another_producer_made_due(queue, kb_home):
+def test_the_repeat_never_postpones_work_another_producer_made_due(queue, kb_home, monkeypatch):
     """`activate` keeps `MIN(due_at)`, and that is what makes the door safe to call on a store
     where another producer has already queued the scrapers for real, waiting work."""
     job_queue.request_now("scrapers")
 
-    _watch(_watch_tool())
+    _confirm(monkeypatch)
 
     assert RailJobStore().get(LOCAL_HOME_ID, "scrapers").due_at <= time.time()
 
@@ -180,7 +145,7 @@ def test_no_rail_schedules_its_successor_from_inside_a_main():
 # ── the hosted context ──────────────────────────────────────────────────────────
 #
 # The question these tests answer offline: does a hosted child queue the same set of rails as a
-# local one? The producers live in `onboard_tools` / `curation_catchup` / the watch tool, none of
+# local one? The producers live in `onboard_tools` / `curation_catchup` / `oracle`, none of
 # which branch on hosted vs local for whether to queue. Asserted here rather than assumed.
 @pytest.fixture()
 def hosted(tmp_path, monkeypatch):
@@ -201,11 +166,11 @@ def test_a_hosted_child_says_something_will_act_on_what_it_queues(hosted):
     assert worker_home.queue_is_shared() is True
 
 
-def test_a_hosted_watch_schedules_its_repeat_the_same_way(hosted):
-    """A hosted watch: same producer, same shared database, same subject."""
+def test_a_hosted_confirmation_schedules_its_pulls_the_same_way(hosted, monkeypatch):
+    """A hosted confirmation: same producer, same shared database, same subject."""
     subject, shared = hosted
 
-    _watch(_watch_tool())
+    _confirm(monkeypatch)
 
     job = RailJobStore(shared).get(subject, "scrapers")
     assert job is not None and job.due_at <= time.time()
@@ -224,8 +189,6 @@ def test_a_hosted_watch_schedules_its_repeat_the_same_way(hosted):
 # order can catch that, which is what these two do.
 def test_confirming_an_oracle_queues_the_scrapers(queue, kb_home, monkeypatch):
     """Onboarding ends with the roster still empty, so `confirm` is the producer that fires."""
-    from pipeline.kb import schema
-
     monkeypatch.setattr(connections, "_connected_x", lambda: True)
     conn = schema.connect(kb_home / "opyt.db")
     schema.upsert_entity(conn, "x:user:1", name="Carol", profile={"handle": "carol"})
@@ -247,7 +210,6 @@ def test_a_confirmed_oracle_is_kept_current_with_nothing_asked(queue, kb_home, m
     pull ages past its refresh time, new posts are owed with no answer on record."""
     from datetime import timedelta
 
-    from pipeline.kb import schema
     from pipeline.oracles.sources.timeline.sources import NewPosts
     from pipeline.timeparse import utc_now
 

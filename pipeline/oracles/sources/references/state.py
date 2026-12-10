@@ -37,9 +37,18 @@ class Link:
 
 def _entries(conn, post):
     row = conn.execute("SELECT who_id, entry_mode, payload FROM atoms WHERE atom_id=?", (post,)).fetchone()
-    if row is None or (row["entry_mode"] == "oracle-footprint" and not roster.on_roster(conn, row["who_id"])):
+    if row is None:
         return None
-    return json.loads(row["payload"] or "{}").get("links_owed") or []
+    return _owed_by(row["entry_mode"], row["payload"],
+                    lambda: roster.on_roster(conn, row["who_id"]))
+
+
+def _owed_by(entry_mode, payload, on_roster) -> list | None:
+    """A post's owed entries, or None when it owes nothing any more: a footprint post whose
+    author has left the roster. `on_roster` is asked only of footprint posts."""
+    if entry_mode == "oracle-footprint" and not on_roster():
+        return None
+    return json.loads(payload or "{}").get("links_owed") or []
 
 
 def _matches(entry, key):
@@ -54,12 +63,17 @@ def current(conn, link: Link) -> bool:
 def owed(conn, *, x: bool) -> list[Link]:
     """Every link a post still owes, from posts of every source: X posts owe what they link, and
     blog, Substack and GitHub posts owe their paper links (`owed_links.long_form_links`)."""
-    links = []
-    for row in conn.execute("SELECT atom_id, source_type, entry_mode FROM atoms "
-                            "WHERE json_array_length(payload, '$.links_owed') > 0 "
-                            "ORDER BY when_ts DESC, rowid"):
+    # Read on every pick of the next link, so a fixed number of statements, not a few per post:
+    # each post's author is folded to its current head in the same read, against the roster's
+    # heads read once.
+    links, heads = [], roster.heads(conn)
+    for row in conn.execute("SELECT a.atom_id, a.source_type, a.entry_mode, a.payload, "
+                            "COALESCE(e.canonical_id, e.entity_id, a.who_id) AS who_head "
+                            "FROM atoms a LEFT JOIN entities e ON e.entity_id = a.who_id "
+                            "WHERE json_array_length(a.payload, '$.links_owed') > 0 "
+                            "ORDER BY a.when_ts DESC, a.rowid"):
         earns = paper_rule.earns_record(row[1], row[2])
-        for e in _entries(conn, row[0]) or []:
+        for e in _owed_by(row[2], row[3], lambda: row[4] in heads) or []:
             if (link_router.reference_kind(e["url"]) == "x") != x:
                 continue
             prior = e.get("retry") or {}

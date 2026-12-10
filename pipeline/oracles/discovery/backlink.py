@@ -6,8 +6,12 @@ precision step: a candidate counts when it links back to the Oracle.
 | candidate                                   | read                                                    |
 |---------------------------------------------|---------------------------------------------------------|
 | a Substack, by subdomain or custom domain   | `/api/v1/publication/users/ranked` → `public_profile`: `twitterAccount`, `userLinks` |
-| a GitHub owner                              | the user API: `twitter_username`, `blog`                 |
-| any other site                              | its home page: `<a href>`, the URL it redirects to, an RSS/Atom `<link rel=alternate>`; a page served by Substack also gets the Substack read |
+| any other site                              | its home page: `<a href>`, the URL it redirects to, an RSS/Atom `<link rel=alternate>`, the writing pages it links (`WRITING`); a page served by Substack also gets the Substack read |
+
+A site of theirs may keep its writing on a Substack that links none of their accounts:
+willmanidis.com lists minutes.substack.com's posts on /writing, and that Substack names no X.
+`listed_on` reads such a site's writing pages for the Substacks whose posts they list; the flow
+calls it only for a site already theirs, and `verdict` asks that the Substack's owner be them.
 
 A fetch that fails gives `reached=False`, which `verdict` reads as unknown, never as "does not link
 back". The parsers are pure and take what was fetched; `facts_for` is the only network entry.
@@ -15,9 +19,11 @@ back". The parsers are pure and take what was fetched; `facts_for` is the only n
 
 from __future__ import annotations
 
+import re
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
@@ -25,13 +31,28 @@ from bs4 import BeautifulSoup
 from pipeline.host_access import request as host_request
 from pipeline.platforms.browser import render
 from pipeline.ingestion.utils import log
-from pipeline.platforms.github import api as github_api
 from pipeline.platforms.source_classify import classify_source
 from pipeline.platforms.url_canon import canonical_identity
 from pipeline.platforms.url_canon import parse_url
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; OPYT/1.0)"}
 _FEED_TYPES = ("application/rss+xml", "application/atom+xml", "application/feed+json")
+
+# A home-page link whose last path segment is one of these is a page listing their writing.
+WRITING = frozenset({"writing", "blog", "essays"})
+# A Substack counts as listed when the writing pages link this many of its posts: one link is a
+# citation (dwarkesh.com links Scott Alexander's), a list of posts is a home.
+LISTED_POSTS = 2
+_SUBSTACK_POST_RE = re.compile(r"^https?://(?:([a-z0-9-]+)\.substack\.com/p/|open\.substack\.com/pub/"
+                               r"([a-z0-9-]+)/p/)([^/?#]+)", re.I)
+# Substack's post address on a custom domain (www.neweconomies.co/p/…). Whether the host is a
+# Substack, and whose, is the candidate's own read; most hosts using /p/ for another reason fail
+# the owner check there.
+_CUSTOM_POST_RE = re.compile(r"^https?://([a-z0-9.-]+\.[a-z]{2,})/p/([^/?#]+)", re.I)
+# A site whose listed posts are mostly its own pages again is mirroring itself to a Substack
+# (freeportmarkets.com: 8 of 10 freeportlogbook posts are its own logbook pages). Real listings
+# measured 0 of 11, 0 of 6, 0 of 3, and 3 of 8 (thinkhuman.com cross-posts a few).
+MIRROR = 0.5
 
 
 @dataclass(frozen=True)
@@ -42,6 +63,12 @@ class Facts:
     final_key: Optional[str] = None                # where its home redirected, if elsewhere
     has_feed: Optional[bool] = None                # publishes posts; None = could not tell
     declared: tuple = field(default_factory=tuple)  # accounts it declares as its own (one hop)
+    writing: tuple = field(default_factory=tuple)   # its own pages that list writing (`WRITING`)
+    home_posts: dict = field(default_factory=dict)  # publication home → post slugs its home links
+    owner: str = ""                                 # a Substack's owner's name
+    listed: tuple = ()                              # Substacks its pages list (`listed_on`, `site_sample`)
+    substack: bool = False                          # a custom domain Substack serves
+    writes: Optional[bool] = None                   # a website's sample judged writing; None = not judged
 
 
 def _ids(urls) -> frozenset:
@@ -62,19 +89,8 @@ def facts_from_substack_profile(key: str, data: dict, final_url: str | None = No
     urls = [f"https://x.com/{tw['screen_name']}"] if tw.get("screen_name") else []
     urls += [(link or {}).get("url") for link in (data or {}).get("userLinks") or []]
     urls = [u for u in urls if u]
-    return Facts(key, True, _ids(urls), _final(key, final_url), True, tuple(urls))
-
-
-def facts_from_github_user(key: str, user: dict) -> Facts:
-    """A GitHub user record → facts. Its X username and `blog` field are what it declares; an
-    account with public repositories has something to pull."""
-    urls = []
-    if (user or {}).get("twitter_username"):
-        urls.append(f"https://x.com/{user['twitter_username']}")
-    blog = ((user or {}).get("blog") or "").strip()
-    if blog:
-        urls.append(blog if blog.startswith("http") else f"https://{blog}")
-    return Facts(key, True, _ids(urls), None, bool((user or {}).get("public_repos")), tuple(urls))
+    return Facts(key, True, _ids(urls), _final(key, final_url), True, tuple(urls),
+                 owner=str((data or {}).get("name") or ""))
 
 
 def facts_from_html(key: str, html: str, final_url: str | None = None) -> Facts:
@@ -90,7 +106,61 @@ def facts_from_html(key: str, html: str, final_url: str | None = None) -> Facts:
     feed = any((link.get("type") or "").lower() in _FEED_TYPES
                for link in soup.find_all("link", href=True)
                if "alternate" in [r.lower() for r in (link.get("rel") or [])])
-    return Facts(key, True, _ids(hrefs), _final(key, final_url), True if feed else None, ())
+    base = final_url or f"https://{key}"
+    return Facts(key, True, _ids(hrefs), _final(key, final_url), True if feed else None, (),
+                 tuple(writing_pages(soup, base)), substack_posts(html, base))
+
+
+def writing_pages(soup: BeautifulSoup, base: str) -> list[str]:
+    """The home page's links to its own writing pages (/writing, /blog/, /essays), in order."""
+    host, out = urlparse(base).netloc.removeprefix("www."), []
+    for a in soup.find_all("a", href=True):
+        url = urljoin(base, a["href"]).split("#")[0]
+        parts = urlparse(url)
+        if (parts.netloc.removeprefix("www.") == host and url not in out
+                and parts.path.strip("/").rsplit("/", 1)[-1].lower() in WRITING):
+            out.append(url)
+    return out
+
+
+def substack_posts(html: str, url: str) -> dict:
+    """One page (its html and address) → `{publication home URL: [post slugs it links]}`. A page
+    Substack serves links its own publication's posts and its recommendations, so it lists
+    nothing; a link to the page's own host is the site's own page."""
+    if served_by_substack(html):
+        return {}
+    host, posts = urlparse(url).netloc.lower().removeprefix("www."), defaultdict(set)
+    for a in BeautifulSoup(html or "", "html.parser").find_all("a", href=True):
+        if m := _SUBSTACK_POST_RE.match(a["href"]):
+            posts[f"https://{(m.group(1) or m.group(2)).lower()}.substack.com"].add(m.group(3))
+        elif (m := _CUSTOM_POST_RE.match(a["href"])) and m.group(1).lower().removeprefix("www.") not in (
+                host, "substack.com", "open.substack.com"):
+            posts[f"https://{m.group(1).lower()}"].add(m.group(2))
+    return {home: sorted(slugs) for home, slugs in posts.items()}
+
+
+def _slug(url: str) -> str:
+    return urlparse(url).path.rstrip("/").rsplit("/", 1)[-1].removesuffix(".html").lower()
+
+
+def listed(posts: dict, own: list = ()) -> tuple:
+    """`{home: slugs}` gathered over a site's pages → the publications it lists `LISTED_POSTS` or
+    more posts of, leaving out a mirror: one whose posts are mostly the site's own pages
+    (`own`, their addresses) again."""
+    mine = {_slug(u) for u in own}
+    return tuple(home for home, slugs in sorted(posts.items())
+                 if len(set(slugs)) >= LISTED_POSTS
+                 and len(set(slugs) & mine) <= MIRROR * len(set(slugs)))
+
+
+def listed_publications(pages: list[tuple[str, str]], home: dict | None = None) -> tuple:
+    """Writing pages, `(url, html)`, and what the home page links (`Facts.home_posts`) → the
+    publications they list."""
+    merged = defaultdict(list, {k: list(v) for k, v in (home or {}).items()})
+    for url, html in pages:
+        for home, slugs in substack_posts(html, url).items():
+            merged[home] += slugs
+    return listed(merged)
 
 
 def served_by_substack(html: str) -> bool:
@@ -157,6 +227,12 @@ def substack_profile(publication_url: str) -> tuple[dict | None, str | None]:
     return (data, final) if data else (None, None)
 
 
+def listed_on(f: Facts) -> tuple:
+    """A site of theirs → the publications its home page and writing pages list (the writing
+    pages read here). A page that fails adds nothing."""
+    return listed_publications([(url, fetch_page(url)[0] or "") for url in f.writing], f.home_posts)
+
+
 def facts_for(key: str, url: str) -> Facts:
     """Read one candidate. Never raises.
 
@@ -164,15 +240,12 @@ def facts_for(key: str, url: str) -> Facts:
     |-------------------------------------------------|-------------------------------|
     | answered 200                                    | what it says                  |
     | answered with a refusal or a miss (403, 404, …) | reached, links nothing        |
-    | nothing answered (network error, timeout), or GitHub rate-limited | unknown     |
+    | nothing answered (network error, timeout)       | unknown                       |
 
     A refusal is an answer: news sites refuse a bot (nytimes, bloomberg, ft),
     and reading them as unknown would ask the user about every newspaper an Oracle cites."""
     pl = classify_source(url)
     try:
-        if pl is not None and pl.type == "github" and pl.handle:
-            user = github_api.fetch_user(pl.handle)       # None: no such account (or a failed read)
-            return facts_from_github_user(key, user) if user else Facts(key, True)
         if pl is not None and pl.type == "substack":
             data, final, answered = _substack_read(url)
             return (facts_from_substack_profile(key, data, final) if data else
@@ -187,10 +260,8 @@ def facts_for(key: str, url: str) -> Facts:
         if not data:
             return page
         sub = facts_from_substack_profile(key, data, final)
-        return Facts(key, True, page.links_to | sub.links_to, page.final_key, True, sub.declared)
-    except github_api.GitHubRateLimited:
-        log(f"  [backlink] GitHub rate-limited; {key} is unknown this pass")
-        return Facts(key)
+        return Facts(key, True, page.links_to | sub.links_to, page.final_key, True, sub.declared,
+                     owner=sub.owner, substack=True)
     except Exception as e:                      # one candidate never ends the pass
         log(f"  [backlink] {key}: {type(e).__name__}: {e}")
         return Facts(key)

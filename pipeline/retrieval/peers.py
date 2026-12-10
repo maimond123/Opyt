@@ -3,7 +3,7 @@ pipeline/retrieval/peers.py — which knowledge bases this install can read, and
 
 A peer is somebody else's knowledge base, projected into an export file by
 `pipeline/sharing/export.py` (or served over HTTP) and registered here under a short name that
-`search`/`open`/`aggregate` take as `kb=`.
+`search` and `open` take as `kb=`.
 
   • Read-only, mechanically: `open_peer` opens with `read_only=True`, so SQLite itself refuses a
     write to somebody else's KB (invariant I3).
@@ -158,7 +158,7 @@ def open_peer(name: str) -> tuple[sqlite3.Connection, str | None]:
     search cannot read; it is answered as unavailable until its owner's next push replaces it."""
     rows = _read_registry("SELECT location, label FROM peers WHERE name = ?", (name,))
     if not rows:
-        raise PeerUnavailable(f"no knowledge base is registered as '{name}'.")
+        raise PeerUnavailable(f"no library is registered as '{name}'.")
     row = rows[0]
     location = row["location"]
     if is_remote(location):

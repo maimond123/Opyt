@@ -21,8 +21,7 @@ ROUTES = (("get", "status", None),
           ("post", "unshare", {"reader": "a reader"}),
           ("post", "hopper", {"reference": URL}),
           ("post", "forget", {"atom_id": "x:1"}),
-          ("post", "watch", {"action": "list"}),
-          ("post", "add_oracle", {"reference": "@karpathy"}))
+          ("post", "oracle", {"action": "confirm", "add_handles": ["@karpathy"]}))
 
 
 def send(svc, method: str, tool: str, body: dict | None, headers: dict | None):
@@ -98,7 +97,8 @@ def test_an_agent_invites_a_person_and_never_another_agent(lib, agent):
 
 def test_an_agent_cuts_a_reader_off(lib, agent):
     assert act(lib, agent, "unshare", reader="a reader", confirm=True)["status"] == "reader_revoked"
-    assert lib.client.get(f"/v1/kb/{lib.owner}/feed", headers=lib.reader_hdr).status_code == 401
+    assert lib.client.post(f"/v1/kb/{lib.owner}/search", json={"count": True},
+                           headers=lib.reader_hdr).status_code == 401
 
 
 def test_an_outcome_that_came_late_is_told_to_the_agent_once(lib, agent):

@@ -133,3 +133,50 @@ def test_discovery_finds_an_operation_in_a_chunk_not_named_for_it(tmp_path):
     unreachable. The last-resort scan opens every remaining chunk."""
     result = _run_discovery("pipeline.platforms.x.local", "0", tmp_path, "unnamed_chunk")
     assert result == "qid-unnamed"
+
+
+def test_one_scan_records_every_id_its_chunks_hold(tmp_path, monkeypatch):
+    """MCPtrace 27d9badb (2026-12-07): `ListsManagementPageTimeline` and `ListMembers` live in the
+    same unnamed shared chunk, and each ran its own full scan of ~660 chunks. One scan now records
+    both, so `ListMembers` resolves from the store with no fetch."""
+    import sys
+    import types
+
+    import pipeline.platforms.x.query_ids as query_ids
+    from pipeline.platforms.x import local
+
+    base = "https://abs.twimg.com/responsive-web/client-web/"
+    page = ('p.u=e=>(({10:"bundle.Unrelated",20:"shared~JetfuelWrapper~bundle.AudioSpaceDetail"}'
+            ')[e]||e)+"."+({10:"abc123",20:"def456"})[e]+"a.js"'
+            f'<script src="{base}main.abcdef.js"></script>')
+    shared = ('queryId:"qid-lists",operationName:"ListsManagementPageTimeline",'
+              'queryId:"qid-members",operationName:"ListMembers"')
+    fetched: list[str] = []
+
+    class Response:
+        def __init__(self, text):
+            self.text = text
+
+    def get(url, **kwargs):
+        fetched.append(url)
+        if url == "https://x.com/home":
+            return Response(page)
+        return Response(shared if "AudioSpaceDetail" in url else "")
+
+    requests = types.ModuleType("curl_cffi.requests")
+    requests.get = get
+    cffi = types.ModuleType("curl_cffi")
+    cffi.requests = requests
+    monkeypatch.setitem(sys.modules, "curl_cffi", cffi)
+    monkeypatch.setitem(sys.modules, "curl_cffi.requests", requests)
+    monkeypatch.setenv("OPYT_HOME", str(tmp_path))
+
+    def discover(op):
+        return lambda: local.discover_query_id(op, "https://x.com/home", {})
+
+    assert query_ids.resolve("ListsManagementPageTimeline",
+                             discover=discover("ListsManagementPageTimeline")) == "qid-lists"
+    assert sum("AudioSpaceDetail" in url for url in fetched) == 1
+    fetched.clear()
+    assert query_ids.resolve("ListMembers", discover=discover("ListMembers")) == "qid-members"
+    assert fetched == []

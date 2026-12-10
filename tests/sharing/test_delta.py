@@ -19,7 +19,6 @@ import pytest
 
 from pipeline.forget import atoms as forget
 from pipeline.kb import schema
-from pipeline.kb.ingest_common import promote_atom
 from pipeline.oracles import roster
 from pipeline.retrieval.engine import search_atoms
 from pipeline.sharing import delta, export, fingerprint
@@ -141,23 +140,6 @@ def test_a_new_atom_crosses_as_its_own_rows_only(store):
         conn.close()
 
 
-def test_a_promoted_atom_rewrites_its_row_and_nothing_else(store):
-    """`promote_atom` changes `entry_mode` and `promoted_at` on the atom row; its body is
-    untouched, so it stays off the wire."""
-    conn = schema.connect()
-    _add(conn, NEW, "github", "artifact", "github:arrived", ["ai-agents"],
-         "a machine find a person later saved", entry_mode="frontier")
-    conn.close()
-    first = _export(store)
-    served = _serve(store, first)
-    conn = schema.connect()
-    promote_atom(conn, NEW, "user-saved")
-    conn.close()
-    second = _export(store)
-
-    assert _delta_rows(_cut(store, first, second))["atoms"] == 1
-    assert _push(store, served, first, second)["written"] == 1
-    _assert_same(served, second)
 
 
 def test_a_body_changed_in_place_keeps_its_key_and_reindexes(store):

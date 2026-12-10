@@ -312,8 +312,8 @@ def openalex_metadata(paper: dict) -> dict | None:
     # The open copy (often the authors' preprint); `pdf.fulltext_pdf_urls` reads this field.
     if rec.pdf_url:
         out["openAccessPdf"] = {"url": rec.pdf_url}
-    # Empties stripped, because the caller merges with `paper.update()`: a null abstract in the
-    # record must not erase an abstract a `known=` caller already supplied.
+    # Empties stripped: a null abstract in the record must not erase an abstract the paper
+    # already holds.
     return {k: v for k, v in out.items() if v} or None
 
 

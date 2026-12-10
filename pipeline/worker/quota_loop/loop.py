@@ -27,6 +27,10 @@ What a failure does, decided here so that no source repeats it:
   |                           | its next wake                              |                     |
   | `CircuitOpenError`        | pauses until the model provider's circuit  | no                  |
   |                           | may retry (cause `model:<service>`)        |                     |
+  | `Refused` that `refusals` | pauses until it clears, or an hour (cause  | no                  |
+  | names (a locked account,  | `refused:<source>:<reason>`); on the web,  |                     |
+  | a spent daily allowance)  | only the refusing platform pauses, until   |                     |
+  |                           | then or until work is asked for            |                     |
   | `database is locked`      | backs off for seconds; the unit stays owed | no                  |
   | `Changed`, in fetch or    | settles it as `changed`; its source works  | no, and nothing is  |
   | record, or a `changed`    | out afresh what is owed                    | cleared             |
@@ -55,7 +59,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Protocol
 
-from pipeline import sync_lock
+from pipeline import refusals, sync_lock
 from pipeline.ingestion.utils import log
 from pipeline.platforms.x.rate import rate_budget
 
@@ -170,11 +174,17 @@ class QuotaLoop:
         self.status = loop_state.Status("running")
         self._beat_at = float("-inf")
         self._wake = threading.Event()
+        self._asked = threading.Event()
         self._stop = threading.Event()
 
     # ── control, from other threads ──────────────────────────────────────────────
-    def wake(self) -> None:
-        """Something may now be owed: look again instead of sleeping on."""
+    def wake(self, *, asked: bool = False) -> None:
+        """Something may now be owed: look again instead of sleeping on. `asked`: work was asked
+        for (a tool's request, or the hourly seeding), not just left by another loop, so a
+        platform paused on a refusal is asked again too (`Outages.lift_refused`): the user may
+        have stored the key it lacked."""
+        if asked:
+            self._asked.set()
         self._wake.set()
 
     def stop(self) -> None:
@@ -198,8 +208,12 @@ class QuotaLoop:
         self.status = self.status.in_flight()
 
     def take_wake(self) -> bool:
+        """Take a wake on the loop's own thread, which alone touches its outages."""
         woken = self._wake.is_set()
         self._wake.clear()
+        if self._asked.is_set():
+            self._asked.clear()
+            self.outages.lift_refused()
         return woken
 
     def connection(self):
@@ -312,6 +326,14 @@ class QuotaLoop:
         settled = settlement_of(exc, kind, picked.unit.item, now, self._transient + 1)
         if isinstance(settled, Outcome):
             return self._settle_outcome(conn, picked, settled, now)
+        item = picked.unit.item
+        if (isinstance(settled, Wait) and refusals.from_cause(settled.cause)
+                and not self.outages.whole_quota and item is not None and item.platform):
+            # One platform refused, not the quota: only its units wait.
+            self.outages.pause_until(item.platform, _dt(settled.until))
+            log(f"[scrapers] {self.quota}: {item.platform} {settled.cause}: paused until "
+                f"{_dt(settled.until):%Y-%m-%d %H:%M}Z")
+            return self._ran(picked, "refused")
         if settled is None:
             self._strike(picked, now, exc)
             return Ran(picked.source.name, picked.unit, "raised")

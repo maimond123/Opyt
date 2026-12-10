@@ -9,7 +9,7 @@ from __future__ import annotations
 
 # One paragraph: text here competes with the user's own instructions for the same budget.
 CITATION_RULE = (
-    "CITING OPYT RESULTS: every knowledge-base item you name in an answer must carry its source "
+    "CITING OPYT RESULTS: every library item you name in an answer must carry its source "
     "link. Each `search` hit ships a ready-made markdown link in `cite` — write the item's name "
     "inside it, so the title you were already going to write IS the link, costing no extra width. "
     "Never hand back a list of results with no links in it, and never make the user ask where "

@@ -40,5 +40,5 @@ def test_only_the_reads_are_read_only_and_only_removal_is_destructive():
     made here rather than a default."""
     annotations = _annotations()
     assert {n for n, a in annotations.items() if a.get("readOnlyHint")} == {
-        "search", "open", "aggregate", "latest", "look"}
+        "search", "open", "look", "reader_views"}
     assert {n for n, a in annotations.items() if a.get("destructiveHint")} == {"forget", "unshare"}

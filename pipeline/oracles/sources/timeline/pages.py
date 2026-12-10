@@ -16,8 +16,8 @@ from datetime import datetime
 from datetime import timezone
 
 from opyt_core.paths import opyt_home
-from pipeline.image_cache import load_image_cache
 from pipeline.ingestion import x_render as xt
+from pipeline.kb.image_reads import load_image_cache
 from pipeline.kb.ingest_common import StageTimer
 from pipeline.kb.ingest_common import run_concurrent
 from pipeline.kb.ingest_x_footprint import _GroupWriter, _INGEST_WORKERS, _filter_and_stitch
@@ -34,9 +34,8 @@ from pipeline.timeparse import utc_now
 # keeps its place in the store between calls. What a whole-timeline walk paid per call is paid
 # here once per scraper: the X session and each pair's user id live in a
 # `PageKit`. Every stored X hash, every thread's tail state and every post's link state is looked
-# up per page, for the twenty or so atoms the page touches, and so is the image cache, which the
-# photo source fills meanwhile: a page rendering from a stale copy would drop descriptions the
-# stored atoms already hold, and rewrite them.
+# up per page, for the twenty or so atoms the page touches, and so are the stored image reads
+# (`kb/image_reads.py`), which keep a re-walked post's chart text so it is not rewritten.
 
 X_FIRST_DAY = datetime(2006, 3, 21, tzinfo=timezone.utc)   # no page lies below it
 

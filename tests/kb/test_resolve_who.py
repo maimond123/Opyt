@@ -1,6 +1,6 @@
 """retrieve.resolve_who — a handle/URL/id → the entity cluster(s) it names.
 
-The read-side lookup, and deliberately not the one in `identify.resolve_handle`: that one pays
+The read-side lookup, and deliberately not the one in `identify.mint`: that one pays
 twitterapi.io and mints entities (correct for onboarding), this one is pure local SQL over what
 the store already has (the only thing a query is allowed to cost).
 

@@ -19,7 +19,7 @@ SECRET = "zzsecretphrasezz"
 
 def test_a_served_read_is_counted(svc):
     svc.client.post(f"/v1/kb/{svc.owner}/search", json={"query": "agent"}, headers=svc.reader_hdr)
-    svc.client.post(f"/v1/kb/{svc.owner}/aggregate", json={}, headers=svc.reader_hdr)
+    svc.client.post(f"/v1/kb/{svc.owner}/search", json={"count": True}, headers=svc.reader_hdr)
 
     conn = db.connect()
     try:

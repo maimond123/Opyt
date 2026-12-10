@@ -326,9 +326,9 @@ def test_github_without_a_registered_app_says_so(home, monkeypatch):
 def test_a_key_stored_after_start_beats_the_stale_copy_in_the_environment(home, monkeypatch):
     """The worker once held the spent starter key from its environment for hours after
     the user's own key was stored. The home file is the live record."""
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-stale")
-    keys.set_key("OPENROUTER_API_KEY", "sk-fresh")
-    assert credentials.get_credential("openrouter") == "sk-fresh"
+    monkeypatch.setenv("GITHUB_TOKEN", "gh-stale")
+    keys.set_key("GITHUB_TOKEN", "gh-fresh")
+    assert credentials.get_credential("github") == "gh-fresh"
 
 
 def test_the_environment_still_answers_when_the_home_file_has_no_key(home, monkeypatch):

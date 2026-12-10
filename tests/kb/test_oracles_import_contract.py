@@ -27,8 +27,15 @@ INTERNAL = ("opyt_core", "pipeline", "service", "mcp_server", "config")
 UNIT = "pipeline.oracles"
 
 FOUNDATION = {"roster", "registry", "windows", "asks", "found", "review_items", "probe_store"}
+# `lookalikes`: two Oracles the links say are one person, asked about by `admit` and `progress`
+# (docs/plans/2026-12-06-oracle-follow-ups.md). `site_answers`: the user's yes or no to pulling a
+# website discovery found, read by `admit` and `progress`
+# (docs/plans/2026-12-07-ask-before-pulling-a-site.md). `word_groups`: texts grouped by their
+# words, used by the people map and by `saved_topics`, the screen's topics from the user's saves
+# (docs/plans/2026-12-08-onboarding-shows-topics-and-people.md).
 JOBS = {"pairs", "topics", "coverage", "freshness", "milestones", "told", "checks", "ranking",
-        "probe_search", "mentions", "reference", "identify", "preview"}
+        "probe_search", "mentions", "reference", "identify", "preview", "lookalikes",
+        "site_answers", "word_groups", "saved_topics"}
 FLOWS = {"screen", "candidates", "admit", "progress", "review", "people_map"}
 RANK = {"foundation": 0, "jobs": 1, "discovery": 1, "sources": 2, "flows": 3}
 
@@ -51,7 +58,7 @@ JOB_READS_OF_SOURCES = {
 # `discovery/` stands on the foundation and these two jobs only.
 DISCOVERY_JOBS = {"reference", "pairs"}
 
-BANNED_OUTSIDE = ("mcp_server", "service", "pipeline.frontier", "pipeline.forget")
+BANNED_OUTSIDE = ("mcp_server", "service", "pipeline.look", "pipeline.forget")
 OPYT_CORE_ALLOWED = {"opyt_core.paths"}
 
 TOOL = "mcp_server/oracle_tools.py"

@@ -3,6 +3,11 @@
 `search_repos` (topic → repos) is the one read; `search_since` runs one created-date window through
 it and reports any failure as `SourceError`, so the pair stays unstamped and retries next pass.
 Only successful results are cached; a 404 returns None without tripping the breaker.
+
+GitHub's search limit spent is a `Refused` (`rate_refusal`): `rate_limit` without a token (10
+searches a minute), `key_rate_limit` with one (30), clearing at the reset GitHub states. The breaker
+keeps it, so while it is open the search answers with that refusal, and a token stored through
+`onboard(start='github')` forgets it (`forget_refusal`), so the next search goes out with the token.
 """
 from __future__ import annotations
 
@@ -14,10 +19,10 @@ from datetime import datetime
 import requests
 
 from opyt_core.paths import opyt_path
-from pipeline.circuit_breaker import CircuitBreaker
+from pipeline.circuit_breaker import CircuitBreaker, CircuitOpenError
 from pipeline.credentials import get_credential
 from pipeline.platforms.github import api
-from pipeline.platforms.errors import SourceError
+from pipeline.platforms.errors import Refused, SourceError, forget, held
 
 API_BASE = "https://api.github.com"
 _CACHE_TTL = 7 * 24 * 3600  # a topic's top repos are stable enough for a week
@@ -34,6 +39,31 @@ def _github_breaker() -> CircuitBreaker:
     return _gh_breaker
 
 
+def forget_refusal() -> bool:
+    """A token was just stored: forget the spent search limit the breaker keeps (`forget`)."""
+    return forget(_github_breaker())
+
+
+def rate_refusal(status: int, headers, text: str, *, keyed: bool, now: float) -> Refused | None:
+    """GitHub's answer as a refusal, when it says the rate limit is spent (a 403 or 429 whose body
+    says "rate limit"); None for any other answer. It clears at `x-ratelimit-reset`, else after
+    `retry-after` seconds, else in a minute, the search limit's window."""
+    if status not in (403, 429) or "rate limit" not in (text or "").lower():
+        return None
+    try:
+        until = float(headers["x-ratelimit-reset"])
+    except (KeyError, TypeError, ValueError):
+        try:
+            until = now + float(headers["retry-after"])
+        except (KeyError, TypeError, ValueError):
+            until = now + 60.0
+    try:
+        message = str(json.loads(text).get("message") or "")
+    except (ValueError, AttributeError):
+        message = text[:300]
+    return Refused("github", "key_rate_limit" if keyed else "rate_limit", until, message)
+
+
 def search_since(get_client, name: str, *, since: datetime | None, limit: int) -> list[dict]:
     """Repos created since `since` whose name or description holds `name` as a phrase, ranked by
     stars; transport failure reported uniformly. Created, not pushed: an old repo with one fresh
@@ -44,6 +74,8 @@ def search_since(get_client, name: str, *, since: datetime | None, limit: int) -
         query += f" created:>{since.strftime('%Y-%m-%d')}"
     try:
         return get_client().search_repos(query, limit=limit, sort="stars")
+    except Refused:
+        raise                              # a named refusal keeps its reason, for `look`
     except Exception as exc:
         raise SourceError(f"github search failed: {type(exc).__name__}: {exc}") from None
 
@@ -90,7 +122,8 @@ class GitHubApiClient:
 
     # ── HTTP (breaker-guarded) ─────────────────────────────────────────────────
     def _get(self, path: str, params: dict | None = None):
-        """One GET through the breaker. 404 → None. Other failures raise, as does
+        """One GET through the breaker. 404 → None. A spent rate limit raises `Refused`, and so
+        does the breaker while it is open on one; other failures raise, as does
         CircuitOpenError: a failure must never read as an empty answer, or `search_repos` would
         cache it and the caller would stamp it."""
         def _do():
@@ -98,9 +131,17 @@ class GitHubApiClient:
                                 params=params, timeout=20)
             if resp.status_code == 404:
                 return None
+            if refusal := rate_refusal(resp.status_code, resp.headers, resp.text,
+                                       keyed=bool(self.token), now=time.time()):
+                raise refusal
             resp.raise_for_status()
             return resp.json()
-        return _github_breaker().call(_do)
+        try:
+            return _github_breaker().call(_do)
+        except CircuitOpenError:
+            if refusal := held(_github_breaker()):
+                raise refusal from None
+            raise
 
     # ── endpoints ──────────────────────────────────────────────────────────────
     def search_repos(self, query: str, limit: int = 10, sort: str = "stars") -> list[dict]:

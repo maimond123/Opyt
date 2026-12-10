@@ -133,8 +133,6 @@ def profile_url(page: dict) -> str:
         return f"https://x.com/{seed}"
     if kind == "substack":
         return seed if "." in seed or "/" in seed else f"https://{seed}.substack.com"
-    if kind == "github":
-        return f"https://github.com/{seed}"
     if kind == "orcid":
         return f"https://orcid.org/{seed}"
     if kind == "openalex":
@@ -153,8 +151,6 @@ def _profile_page(member: dict) -> dict | None:
     kind, _, rest = eid.partition(":")
     if kind == "substack" and rest and rest != "unknown":
         return {"seed": _first_url(member.get("identity_links")) or rest, "seed_type": "substack"}
-    if kind == "github" and rest and "/" not in rest:
-        return {"seed": rest, "seed_type": "github"}
     if eid.startswith("openalex:A") and (orcid := _orcid(member)):
         return {"seed": orcid, "seed_type": "orcid"}
     return None
@@ -162,9 +158,8 @@ def _profile_page(member: dict) -> dict | None:
 
 def member_profiles(conn: sqlite3.Connection, oracle: dict) -> list[dict]:
     """Every profile page of theirs discovery reads, as `{seed, seed_type}`: the root
-    (`_root_profile`) first, then each other X account, Substack, GitHub account and ORCID record
-    of the Oracle's cluster, each page once. Empty when nothing roots
-    discovery: a GitHub-only Oracle or a venue."""
+    (`_root_profile`) first, then each other X account, Substack and ORCID record of the
+    Oracle's cluster, each page once. Empty when nothing roots discovery: a venue."""
     root = _root_profile(conn, oracle)
     if root is None:
         return []

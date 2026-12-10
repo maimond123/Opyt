@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from pipeline.kb.schema import stored_atom_id
 
-from . import ingest_common, ingest_github, ingest_papers, ingest_substack
+from . import ingest_github, ingest_papers, ingest_substack
 from .ingest_blog import canon_post_url
 from .link_router import parse_tweet_id
 
@@ -64,9 +64,6 @@ def mint_artifact(conn, url: str, kind: str, *, entry_mode: str = "author_refere
     aid = predicted_atom_id(url, kind, content_type=content_type)
     if aid:
         if stored_atom_id(conn, aid):
-            # A deposit of a stored github/paper url records its attestation here. No-op under a
-            # machine `entry_mode`.
-            ingest_common.promote_atom(conn, aid, entry_mode)
             return {**out, "status": "present", "atom_id": aid}
     elif kind == "github":
         # No derivable id means the url is not a repo: bail before the paid enrich. A paper
@@ -105,9 +102,8 @@ def mint_artifact(conn, url: str, kind: str, *, entry_mode: str = "author_refere
         return out
     # The id the adapter resolved, for urls whose id was never in the string (PubMed, Zenodo…).
     aid = aid or ingest_papers.paper_atom_id(paper)
-    # The pre-check the top could not run for those urls, so a re-save records its attestation.
+    # The pre-check the top could not run for those urls.
     if aid and stored_atom_id(conn, aid):
-        ingest_common.promote_atom(conn, aid, entry_mode)
         return {**out, "status": "present", "atom_id": aid}
     minted = ingest_papers.atomize_paper(
         conn, paper, entry_mode=entry_mode, seen=paper_seen, on_written=on_written, **held)

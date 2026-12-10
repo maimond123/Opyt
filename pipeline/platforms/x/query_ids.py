@@ -27,12 +27,17 @@ def qid_cache_get(op: str) -> str | None:
 
 
 def qid_cache_put(op: str, qid: str) -> None:
+    qid_cache_put_all({op: qid})
+
+
+def qid_cache_put_all(ids: dict[str, str]) -> None:
+    """Store every operation → id in `ids`, keeping the others already stored."""
     path = _qid_cache_path()
     try:
         data = json.loads(path.read_text()) if path.exists() else {}
     except Exception:
         data = {}
-    data[op] = qid
+    data.update(ids)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data))

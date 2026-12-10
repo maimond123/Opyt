@@ -1,6 +1,6 @@
 """
-service/library_writes.py — the four tools that change the library, as the web offers them: save
-a link (`hopper`), `forget`, follow topics (`watch`) and `add_oracle`.
+service/library_writes.py — the three tools that change the library, as the web offers them: save
+a link (`hopper`), `forget` and choose people (`oracle`).
 
 The library lives on the owner's Mac, so nothing here writes it. Each flow builds the arguments
 of the local tool's own call, asks the Mac to run it (`line.call`), and gives the answer back.
@@ -9,28 +9,42 @@ second time here.
 
 An answer says what happened and never how (`answered`): the Mac's own answer when it came within
 the wait, without the parts written for the Mac's own host; otherwise one sentence, that it is
-being done or that it will be. An outcome that came after its call stopped waiting is told once,
-as a line on the next answer of any tool (`earlier`), and `status` shows the latest (`recent`).
+being done or that it will be. A change to the user's people that waits for the Mac names who and
+when the Mac was last on (David, 2026-12-06): "Gavin Baker will be added when your Mac is next
+on. It was last on 3 hours ago." (`_people_queued`). A Mac on a release that does not run the
+tool from the web is told to update (`_UPDATE`). An outcome that came after its call stopped
+waiting is told once, as a line on the next answer of any tool (`earlier`), and `status` shows the
+latest (`recent`).
 
-Where the host can check for itself, the web skips the local preview: a link is saved and a
-person added in one step. `forget` keeps its preview, built from the served copy with no call: an
-Oracle by the local preview itself, which runs on the copy, and items from their rows there with
-the local consent sentences, because the local item preview reads tables the copy does not carry.
+Where the host can check for itself, the web skips the local preview: a link is saved in one
+step. A person is added by `oracle`'s confirm, as on the Mac. `forget` keeps its preview, built
+from the served copy with no call: an Oracle by the local preview itself, which runs on the copy,
+and items from their rows there with the local consent sentences, because the local item preview
+reads tables the copy does not carry.
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import NamedTuple
 
 from pipeline.forget import atoms as removal
 from pipeline.forget import oracle as forget_oracle
+from pipeline.oracles import roster
+from pipeline.oracles import told
 from pipeline.retrieval import peers
 from service import line
 
-WATCH_ACTIONS = ("preview", "create", "edit", "drop", "list")
-# The two that change nothing, so there is nothing to do for them once their asker has gone.
-_SHOWS = ("preview", "list")
+ORACLE_ACTIONS = ("screen", "candidates", "confirm", "ingest", "progress", "map", "merge",
+                  "decline")
+# The ones that change the library; the rest are reads with nothing to do once their asker has
+# gone.
+_ORACLE_WRITES = ("confirm", "ingest", "merge", "decline")
+# How long the web waits for an `oracle` read: `progress` itself waits up to ~40 seconds for a
+# milestone to move (`progress.PROGRESS_WAIT_SECONDS`), plus the Mac picking the call up and the
+# answer's way back.
+_ORACLE_READ_WAIT_S = 55.0
 
 
 # ── the flows ────────────────────────────────────────────────────────────────────
@@ -55,67 +69,110 @@ async def forget(owner: str, *, atom_id: str | None = None, atom_ids: list[str] 
     return await _asked(owner, "forget", {**target, "confirm": True})
 
 
-async def watch(owner: str, action: str, *, name: str | None = None, watches: list | None = None,
-                words: list[str] | None = None, people: list[str] | None = None,
-                topic_id: str | None = None, drop_watches: list[str] | None = None) -> dict:
-    """One action of the local `watch` on `owner`'s topics. Every action is a call, the list and
-    the preview too: the served copy carries no topics."""
-    if action not in WATCH_ACTIONS:
+async def oracle(owner: str, action: str, *, canonical_ids: list[str] | None = None,
+                 add_handles: list[str] | None = None, top_n: int | None = None,
+                 limit: int | None = None, source: str | None = None,
+                 x_lookback: str | None = None, web_lookback: str | None = None,
+                 scholar_lookback: str | None = None, scholar_topics: list[str] | None = None,
+                 query: str | None = None, min_signals: int | None = None,
+                 oracle: str | None = None) -> dict:
+    """One action of the local `oracle` on `owner`'s people: the one way to add a person, as on
+    the Mac. `confirm`, `ingest`, `merge` and `decline` change the library and are kept for the
+    Mac's next turn on the line; the reads are not, and wait long enough for `progress` to answer."""
+    if action not in ORACLE_ACTIONS:
         return {"status": "error",
-                "reason": f"action is one of {', '.join(WATCH_ACTIONS)} (got {action!r})."}
-    return await _asked(owner, "watch", {"action": action, "name": name, "watches": watches,
-                                         "words": words, "people": people, "topic_id": topic_id,
-                                         "drop_watches": drop_watches},
-                        later=action not in _SHOWS)
-
-
-async def add_oracle(owner: str, reference: str, *, x_lookback: str | None = None,
-                     web_lookback: str | None = None, scholar_lookback: str | None = None,
-                     scholar_topics: list[str] | None = None) -> dict:
-    """Add one person to `owner`'s Oracles: the local `add_oracle`, confirmed. The host has
-    checked who they are with the user, so there is no preview."""
-    if not reference.strip():
-        # Refused here: the local refusal names a tool the web does not have.
-        return {"status": "not_added", "message": "Give the person's X @handle, or the URL of "
-                                                  "their Substack, blog or site."}
-    return await _asked(owner, "add_oracle", {
-        "reference": reference, "confirm": True, "x_lookback": x_lookback,
+                "reason": f"action is one of {', '.join(ORACLE_ACTIONS)} (got {action!r})."}
+    writes = action in _ORACLE_WRITES
+    return await _asked(owner, "oracle", {
+        "action": action, "canonical_ids": canonical_ids, "add_handles": add_handles,
+        "top_n": top_n, "limit": limit, "source": source, "x_lookback": x_lookback,
         "web_lookback": web_lookback, "scholar_lookback": scholar_lookback,
-        "scholar_topics": scholar_topics})
+        "scholar_topics": scholar_topics, "query": query, "min_signals": min_signals,
+        "oracle": oracle}, later=writes, **({} if writes else {"wait_s": _ORACLE_READ_WAIT_S}))
 
 
-async def _asked(owner: str, tool: str, args: dict, *, later: bool = True) -> dict:
-    """Ask the Mac for one call of `tool`, and give the web's answer for how it stands."""
+async def _asked(owner: str, tool: str, args: dict, *, later: bool = True,
+                 wait_s: float | None = None) -> dict:
+    """Ask the Mac for one call of `tool`, and give the web's answer for how it stands. A call
+    left for the Mac is answered with what the web knows of it (`_away`)."""
     args = {k: v for k, v in args.items() if v is not None}
-    return answered(tool, args, await line.call(owner, tool, args, later=later))
+    wait = {} if wait_s is None else {"wait_s": wait_s}
+    result = await line.call(owner, tool, args, later=later, **wait)
+    return answered(tool, args, result,
+                    _away(owner, args) if result.state == line.WAITING else None)
+
+
+class Away(NamedTuple):
+    """What the web knows of a Mac that is not on the line, for the answer to a call left for
+    it: when it was last on (unix seconds, None if never), the time now, and the names the served
+    copy gives the call's canonical_ids."""
+    seen: float | None
+    now: float
+    names: dict[str, str]
+
+
+def _away(owner: str, args: dict) -> Away:
+    return Away(line.last_seen(owner), time.time(), _names(owner, args.get("canonical_ids")))
+
+
+def _names(owner: str, ids: list[str] | None) -> dict[str, str]:
+    """`{canonical_id: name}` from `owner`'s served copy. A library with no copy yet names
+    nobody, and the answer falls back to the ids: it is never refused for a name."""
+    if not ids:
+        return {}
+    try:
+        conn, _label = peers.open_peer(owner)
+    except peers.PeerUnavailable:
+        return {}
+    try:
+        return {cid: name for cid in ids if (name := roster.name_for(conn, cid))}
+    finally:
+        conn.close()
 
 
 # ── what the web answers ─────────────────────────────────────────────────────────
 
-def answered(tool: str, args: dict, result: line.Result) -> dict:
+def answered(tool: str, args: dict, result: line.Result, away: Away | None = None) -> dict:
     """What the web says of a call, by how it stands:
 
       done      the Mac's answer, as this tool gives it here (`_Wording.done`)
-      failed    `{status: "failed", message}`: the Mac's reason, else the tool's own sentence
+      failed    `{status: "failed", message}`: the Mac's reason, else the tool's own sentence;
+                to update Opyt when the Mac's release does not run the tool from the web
       running   `{status: "working", message}`: it is being done now
-      waiting   `{status: "later", message}`: it will be done; `unavailable` for a call with
-                nothing to do later"""
+      waiting   `{status: "later", message}`: it will be done, said with `away` when the call
+                was just left (`_Wording.later`); `unavailable` for a call with nothing to do
+                later"""
     said = _wording(tool, args)
     if result.state == line.DONE:
         return said.done(result.answer)
     if result.state == line.FAILED:
-        return {"status": "failed", "message": result.answer.get("message") or said.failed}
+        why = result.answer.get("message")
+        return {"status": "failed",
+                "message": _UPDATE if why == _not_run(tool) else why or said.failed}
     if result.state == line.RUNNING:
         return {"status": "working", "message": said.working}
     if said.later is None:
-        return {"status": "unavailable", "message": _CANT_SHOW}
-    return {"status": "later", "message": said.later}
+        return {"status": "unavailable", "message": said.unavailable}
+    later = said.later if isinstance(said.later, str) else said.later(args, away)
+    return {"status": "later", "message": later}
+
+
+def _not_run(tool: str) -> str:
+    """The Mac's refusal of a tool its release does not run from the web, word for word as every
+    release since the line says it (`mcp_server/line.py`, `refusal`). The service offers a tool
+    before every Mac has the release that runs it, so this is met while Macs catch up."""
+    return f"Opyt does not run {tool!r} from the web."
+
+
+_UPDATE = ("Opyt on your Mac is too old to do this from here. Update Opyt on your Mac, then try "
+           "again.")
 
 
 def earlier(owner: str) -> list[str]:
     """One line for each of `owner`'s calls that ended after its asker stopped waiting. Each is
     given once: the next answer of any tool carries it."""
-    return [_wording(c["tool"], c["args"]).line(c["args"], _answer(c)) for c in line.untold(owner)]
+    return [_wording(c["tool"], c["args"]).line(c["args"], _answer(c))
+            for c in line.untold(owner) if _changes(c)]
 
 
 def with_earlier(owner: str, answer: dict) -> dict:
@@ -138,7 +195,14 @@ def recent(owner: str) -> list[dict]:
                  "%Y-%m-%d %H:%M:%S"),
              "args": {k: v for k, v in c["args"].items() if k != "confirm"},
              "answer": _answer(c)}
-            for c in line.recent(owner)]
+            for c in line.recent(owner, tuple(_WORDING))]
+
+
+def _changes(c: dict) -> bool:
+    """Whether a call on the line is one of these three tools. The line also carries the reads
+    only the Mac can make (`mac_reads.py`): they change nothing, so nothing is said of them
+    later."""
+    return c["tool"] in _WORDING
 
 
 def _answer(c: dict) -> dict:
@@ -251,59 +315,91 @@ def _forgotten_line(args: dict, said: dict) -> str:
     return f"{what} was not removed: {_why(said)}"
 
 
-_PREVIEWED = (
-    "Show the user each watch with how many finds it would have brought last month and an "
-    "example or two, each with its `cite` link, then how many of their people's posts a day the "
-    "words and people would have matched. A watch that found nothing names something quiet, "
-    "which is fine; one whose examples are about something else needs a narrower name or a "
-    "`context` word. When they agree, call watch(action=\"create\") with the same lists.")
-_FOLLOWED = (
-    "The topic is followed: its watches are searched every day from now on, the first time over "
-    "the last 14 days. New finds are not listed here.")
+# What only the Mac's own host can use of an `oracle` confirm or ingest: where the pull stands,
+# in terms of the Mac's own tools and of the Mac itself. The web has no tool that follows a pull.
+_ORACLE_INTERNAL = ("message", "picks")
 
 
-def _watched(got: dict) -> dict:
-    """The Mac's watch answer. A preview and a new topic each end with lines for the Mac's own
-    host, about checking finds and reading them from `latest`; neither happens here, so those
-    lines are replaced with what is true here."""
-    if got.get("status") == "preview":
-        return {**{k: v for k, v in got.items() if k != "next"}, "message": _PREVIEWED}
-    if "first" in got:
-        return {**{k: v for k, v in got.items() if k not in ("first", "next")},
-                "message": _FOLLOWED}
-    return got
+def _oracle_written(got: dict) -> dict:
+    """The Mac's answer to an `oracle` confirm, ingest, merge or decline: who was confirmed,
+    refused or not found, each confirmed entry with the `said` line to read back, and a venue's
+    subject list; or the merged Oracle, or the websites kept links, with its `said` line."""
+    if "error" in got:
+        return {"status": "error", "message": got["error"]}
+    return {"status": "ok", **{k: v for k, v in got.items() if k not in _ORACLE_INTERNAL}}
 
 
-def _watched_line(args: dict, said: dict) -> str:
-    action = args["action"]
-    if action in _SHOWS:
-        what = (f"The preview of {args.get('name') or 'the topic'}" if action == "preview"
-                else "The list of topics")
-        if said["status"] in ("ok", "preview"):
-            return f"{what} is ready: `status` returns it."
-        return f"{what} did not come: {_why(said)}"
+def _oracle_written_line(args: dict, said: dict) -> str:
     if said["status"] != "ok":
-        return f"The topic was not changed: {_why(said)}"
-    if action == "drop":
-        return f"The topic {said['dropped']} is no longer followed."
-    return f"The topic {said['name']} is {'followed' if action == 'create' else 'changed'}."
+        return f"Your people were not changed: {_why(said)}"
+    if args["action"] == "ingest":
+        return "Opyt asked again for their writing."
+    if args["action"] in ("merge", "decline"):
+        return said["said"]
+    lines = [entry["said"] for entry in said.get("confirmed") or []]
+    lines += [f"{r['handle']} was not added: {r['reason']}." for r in said.get("refused") or []]
+    lines += [f"{h} could not be found, so it was not added." for h in said.get("unresolved") or []]
+    return " ".join(lines) or "Nobody was added."
 
 
-def _added(got: dict) -> dict:
-    """The Mac's add_oracle answer as the web gives it: who was added, or why nobody was. Its
-    `message` and `picks` say where the pull stands, in terms of the Mac's own tools and of the
-    Mac itself, so they are left out; the web has no tool that follows a pull."""
-    if "added" not in got:
-        return {"status": "not_added", "message": got["error"]}
-    who = got["added"]
-    return {"status": "added", "name": who["name"] or who["canonical_id"],
-            "canonical_id": who["canonical_id"], "was_already_oracle": who["was_already_oracle"]}
+def _people_queued(args: dict, away: Away | None) -> str:
+    """A confirm, an ingest, a merge or a decline left for the Mac: the people it names, and when
+    the Mac was last on (ruled 2026-12-06). `status` says whether it went through. `away` is None when the
+    call is read back later from `status`, which knows neither."""
+    names = away.names if away else {}
+    named = [names.get(cid, cid) for cid in args.get("canonical_ids") or []]
+    if args["action"] == "ingest":
+        whose = f"{told.people(named)}'s" if named else "your Oracles'"
+        said = f"Opyt will ask again for {whose} writing when your Mac is next on."
+    elif args["action"] == "merge":
+        said = f"{told.people(named)} will be made one Oracle when your Mac is next on."
+    elif args["action"] == "decline":
+        said = (f"{told.people(named)}'s websites will stay links, not pulled, when your Mac is "
+                f"next on.")
+    else:
+        said = f"{told.people(named + list(args.get('add_handles') or []))} will be added when " \
+               f"your Mac is next on."
+    return f"{said} {last_on(away.seen, away.now)}" if away else said
 
 
-def _added_line(args: dict, said: dict) -> str:
-    if said["status"] == "added":
-        return f"{said['name']} is added as an Oracle."
-    return f"{args['reference']} was not added: {_why(said)}"
+def last_on(seen: float | None, now: float) -> str:
+    """When the Mac was last on, as a person says it."""
+    if seen is None:
+        return "It has not been on since Opyt was linked here."
+    minutes = max(1, round((now - seen) / 60))
+    if minutes < 60:
+        return "It was last on a minute ago." if minutes == 1 else \
+            f"It was last on {minutes} minutes ago."
+    hours = round(minutes / 60)
+    if hours < 48:
+        return "It was last on an hour ago." if hours == 1 else f"It was last on {hours} hours ago."
+    return f"It was last on {round(hours / 24)} days ago."
+
+
+def _oracle_read(got: dict) -> dict:
+    """The Mac's answer to an `oracle` read. A stuck pick's `step` is kept only when it is an
+    `oracle` call the web takes; any other names a tool or a setting on the Mac itself."""
+    if not got.get("picks"):
+        return got
+    return {**got, "picks": [_web_pick(p) for p in got["picks"]]}
+
+
+def _web_pick(pick: dict) -> dict:
+    stuck = pick.get("stuck")
+    if not stuck or _web_step(stuck.get("step")):
+        return pick
+    return {**pick, "stuck": {k: v for k, v in stuck.items() if k != "step"}}
+
+
+def _web_step(step: str | None) -> bool:
+    return bool(step) and step.startswith("oracle(") and "force" not in step
+
+
+def _oracle_read_line(args: dict, said: dict) -> str:
+    action = args["action"]
+    if "error" in said or said.get("status") == "failed":
+        return f"Your people's {action} did not come: {_why(said)}"
+    return f"Your people's {action} is ready: `status` returns it."
 
 
 # ── what is said of each kind of call ────────────────────────────────────────────
@@ -314,8 +410,12 @@ class _Wording(NamedTuple):
     line: Callable[[dict, dict], str]    # an outcome nobody waited for, in one line: from the
                                          # call's arguments and its answer here
     working: str                         # taken, not finished
-    later: str | None                    # not taken; None when there is nothing to do later
+    later: str | Callable[[dict, Away | None], str] | None
+                                         # not taken: a sentence, or one made from the call's
+                                         # arguments and `Away`; None when there is nothing to do
+                                         # later
     failed: str                          # the Mac could not run it and gave no reason
+    unavailable: str | None = None       # not taken, and nothing to do later
 
 
 _WORDING = {
@@ -329,25 +429,23 @@ _WORDING = {
         "It's being removed now. `status` says how it ends.",
         "It'll be removed from your library when your computer is next on.",
         "It could not be removed."),
-    "watch": _Wording(
-        _watched, _watched_line,
-        "The topic is being changed now. `status` says how it ends.",
-        "Your topics will be changed when your computer is next on.",
-        "The topic could not be changed."),
-    "add_oracle": _Wording(
-        _added, _added_line,
-        "They're being added now. `status` says how it ends.",
-        "They'll be added to your library when your computer is next on.",
-        "They could not be added."),
+    "oracle": _Wording(
+        _oracle_written, _oracle_written_line,
+        "Your people are being changed now. `status` says how it ends.",
+        _people_queued,
+        "Your people could not be changed."),
 }
-# `watch`'s list and preview.
-_SHOWING = _Wording(
-    _watched, _watched_line,
+# `oracle`'s screen, candidates, progress and map.
+_ORACLE_SHOWING = _Wording(
+    _oracle_read, _oracle_read_line,
     "It is still being put together. `status` returns it once it is done.",
     None,
-    "Topics could not be read.")
-_CANT_SHOW = "Topics can't be shown right now."
+    "Your people could not be read.",
+    "Your people can't be shown right now: your computer isn't on. Try again once it's awake "
+    "with Opyt running.")
 
 
 def _wording(tool: str, args: dict) -> _Wording:
-    return _SHOWING if tool == "watch" and args["action"] in _SHOWS else _WORDING[tool]
+    if tool == "oracle" and args["action"] not in _ORACLE_WRITES:
+        return _ORACLE_SHOWING
+    return _WORDING[tool]

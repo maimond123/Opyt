@@ -1,8 +1,10 @@
 """
-mcp_server/atoms_tools.py — the atom-KB "trusted router" tools: `search`, `open`, `aggregate`.
+mcp_server/atoms_tools.py — the atom-KB "trusted router" tools: `search` and `open`.
 
-LLM-free: the host model reasons over what they return. All three take `kb=` (omitted is the
-user's own store, any other name a registered peer's) and are read-only. They are annotated
+`search` is two reads: ranked hits for a query, or with count=True the counts over everything its
+filters match (`reads.kb_aggregate`). LLM-free: the host model reasons over what they return.
+Both take `kb=` (omitted is the user's own store, any other name a registered peer's) and are
+read-only. They are annotated
 open-world all the same: a peer can be served over HTTPS, and `open` reads a paper's PDF from
 the web. Notices about the install ride their answers through `mcp_server/riders.py`, not from
 here.
@@ -11,22 +13,31 @@ Named `search`, not `opyt_search`: each namespacing client adds its own prefix.
 """
 from __future__ import annotations
 
-from pipeline.retrieval.reads import kb_aggregate, kb_open, run_kb_search
+from pipeline.retrieval.reads import check_search_args, kb_aggregate, kb_open, run_kb_search
 
 
 def register_atoms_tools(mcp) -> None:
-    @mcp.tool(annotations={"title": "Search the knowledge base", "readOnlyHint": True,
+    @mcp.tool(annotations={"title": "Search your library", "readOnlyHint": True,
                            "destructiveHint": False, "openWorldHint": True})
-    def search(query: str, tags: list[str] | None = None, what_kind: str | None = None,
-               source_type: str | None = None, who: str | None = None,
-               who_id: str | list[str] | None = None, date_from: str | None = None,
-               date_to: str | None = None, entry_mode: str | list[str] | None = None,
-               k: int = 8, kb: str | None = None) -> dict:
-        """Route to the most relevant ATOMS in the trusted knowledge base (the user's saved
+    def search(query: str | None = None, tags: list[str] | None = None,
+               what_kind: str | None = None, source_type: str | None = None,
+               who: str | None = None, who_id: str | list[str] | None = None,
+               date_from: str | None = None, date_to: str | None = None,
+               entry_mode: str | list[str] | None = None, k: int = 8, offset: int = 0,
+               kb: str | None = None, count: bool = False, sample: int = 0) -> dict:
+        """Route to the most relevant ATOMS in the user's trusted library (their saved
         opinions + tracked artifacts). This is a ROUTER, not an answer: each hit is a thin
         card — an excerpt of the item + a pointer (source_url / atom_id) —
         NOT a statement of what the source says. To assert what a source actually claims,
         call `open(atom_id)` and read its raw text. That split is the whole trust model.
+
+        TWO MODES. Items: with a `query`, the top `k` items for it, ranked; with no `query`
+        and a `date_from`, the newest `k` in that range (WHAT IS NEW, below). Everything below
+        up to COUNTING is this mode. Counts: with count=True and no `query`, counts over EVERY
+        item the filters match, never a sample: "how many since June", "posts per person",
+        "what do I have on X". See COUNTING at the end. A call that mixes them (count=True with
+        a `query`, or `sample` without count=True) is refused with a sentence saying which
+        argument to drop.
 
         EVERY HIT YOU MENTION MUST CARRY ITS LINK. `cite` is a ready-made markdown link — name
         the hit inside it, so the title you were already going to write IS the link:
@@ -41,48 +52,53 @@ def register_atoms_tools(mcp) -> None:
         This is not decoration: a result the user cannot click back to is a claim they cannot
         check, and being checkable is the entire reason this is a router rather than an answer.
         Never make them ask where something came from. `source_url` is the same pointer unwrapped,
-        for when you need the bare string. The rule covers `frontier_atoms` identically, and
-        `open()` returns `cite` too, for the moment you actually assert what a source says.
+        for when you need the bare string. `open()` returns `cite` too, for the moment you
+        actually assert what a source says.
 
-        RETURNS {hits, notices, insights, trace, frontier_atoms} — and the non-hit keys are
+        RETURNS {hits, notices, insights, trace} — and the non-hit keys are
         read DIFFERENT ways:
           • `notices` — finished sentences about what your QUERY did (a filter that matched
-            nothing, a handle that resolved to nobody or to two people, results truncated).
+            nothing, a handle that resolved to nobody or to two people, results truncated,
+            hits that hold too few of your words to be about the subject).
             Surface these to the user when the list is non-empty; they are written to be
             repeated as-is. `[]` on a healthy query, which is the normal case.
           • `insights` — VALUES about the evidence: `authors`/`sources`/`topics` counts,
             `date_span`, `body_state`, `saved_vs_crawled`, `corpus_newest`, `filter_cost`
             (what each filter cost you), and `resolved_who` when you passed `who=`. These
-            describe `hits` ONLY. On a default call `saved_vs_crawled` therefore lists no
-            crawled atoms — they are in `frontier_atoms`, not missing.
+            describe `hits` ONLY.
           • `trace` — VALUES about what the ENGINE did: `candidates`/`ranked`/`showing`,
-            `cutoff`, `fts_query`, `filters` as applied.
-          • `frontier_atoms` — a SECOND, separately ranked list: papers and repos the watches of
-            the user's topics found and the host kept, rather than saved or written by anyone
-            they follow. Present only on a default call (see `entry_mode`). Same card shape as
-            `hits`, capped at 8. Offer it as "and from the topics
-            you follow…", never merged into `hits`: its scores are ranked against other
-            frontier atoms and mean nothing next to theirs.
+            `fts_query`, `filters` as applied. With `pool_saturated` true, ranking stopped
+            collecting at its pool and `ranked` is a floor ("at least"), not a total: never
+            report it as how many items the library holds on a subject.
 
-        One more key may ride a search of your own store: `latest`, how many items arrived since
-        the user last looked and which topics they follow have finds waiting for your check. It
-        rides every such search until acted on; say it once per conversation, as its `host_note`
-        says.
+        One more key may ride a search of your own store: `writes_at`, `[{who_name, sites}]`: a hit's author also writes on these websites,
+        which are not in the store (OPYT keeps them as links and never pulls them). When the
+        question is about that person's writing or ideas, `open(<site>, query=<a word or two>)`
+        lists its posts and `open(<a post's address>)` reads one, now; say what you found there
+        with its link, like any hit.
 
         `insights` and `trace` are for your reasoning — do not recite them to the user.
         They are bare values on purpose. Use them to decide what to do next (open something,
         re-query, drop a filter, warn about a lopsided result); say the CONCLUSION in your own
         words, never the fields. Only `notices` is written to be read out.
 
-        `score` is the hit's reciprocal rank in this answer (1, 1/2, 1/3, …), not comparable
-        across calls.
+        `matched` lists which of your query's words the hit holds, and `of` how many words the
+        query had (common words dropped, so "the best agent" has 2). A hit holding one word of
+        four matched a word, not your subject, even at the top of the list: rank only orders
+        what matched. Both are null when there was no `query`.
+
+        WHAT IS NEW: leave `query` out and pass `date_from` (say, three days ago) for the newest
+        items in that range, newest first by publication date, under the same filters (`who`,
+        `source_type`, `entry_mode`, …). Each hit's `snippet` is then the opening of its text.
+        A search with neither `query` nor a date bound is refused, unless count=True.
 
         Retrieval: an optional tag/kind/source/author pre-filter, then keyword ranking (BM25).
         Ranking is pure relevance — there is no trust re-rank. Send keywords and named things,
         not a sentence or a question: the names, terms of art and distinctive words a source
         would use. Each item is matched whole on its words (stemmed; common words dropped),
-        never on meaning. Several short searches with different words find more than one long
-        one. When a search comes back thin, try a synonym or the term of art before telling the
+        never on meaning. An item holding ANY of the words matches, and items holding more of
+        them, and rarer ones, rank first; quotes are ignored. Several short searches with
+        different words find more than one long one. When a search comes back thin, try a synonym or the term of art before telling the
         user the store has nothing.
 
         Read `body_state` before quoting a snippet. It says how much of the source we actually
@@ -111,7 +127,8 @@ def register_atoms_tools(mcp) -> None:
 
         Args:
             query: Keywords, not a sentence: `tokenizer Karpathy`, `x402 micropayments`. A rare
-                literal token (a library or symbol name, a term of art) ranks best.
+                literal token (a library or symbol name, a term of art) ranks best. Leave it out,
+                with `date_from`, for what is newest, or with count=True to count.
             tags: Restrict to atoms tagged with ANY of these topics (slugs, e.g. "ai-agents").
                 Matched as slugs: a value that normalizes to nothing matches NOTHING (never
                 "no filter"), and `notices` tells you when a value was dropped or rewritten.
@@ -138,32 +155,86 @@ def register_atoms_tools(mcp) -> None:
                 date in `query` matches it as CONTENT, which is not a filter at all.
             date_to: Latest atom date to include, INCLUSIVE. Same formats; a partial widens the
                 OTHER way, so date_to="2026" means 2026-12-31.
-            entry_mode: How the atom ARRIVED. Leave it OFF for the normal case: the answer then
-                comes SECTIONED — `hits` is the full k over what the user saved, their Oracles
-                published, or what those link to, and `frontier_atoms` carries what the user's
-                topics kept, separately. Set it to scope the whole answer to one population
-                instead: "frontier" with a larger `k` is how you dig into what the topics kept
-                ("show me more of what my topics found"), and a list like ["user-saved"] narrows to
-                one arrival path. Scoping returns ONE list and no `frontier_atoms` key.
+            entry_mode: How the atom ARRIVED. Leave it OFF for the normal case: everything the
+                user saved ("user-saved"), their Oracles published ("oracle-footprint"), or what
+                those link to ("author_referenced"). A list of some of those narrows to those
+                arrival paths; any other value is refused.
             k: Max atoms to return (default 8). Measured on a real library: on a well-covered
                 topic the first 8 hold about a third of the relevant results, and results 9-25
                 are still about half relevant; on a narrow topic, results past 25 are mostly
-                unrelated. `trace.cutoff` shows the score at the boundary, so you can tell
-                whether raising it would have helped.
-            kb: Read SOMEONE ELSE'S knowledge base instead of your own. Omit for yours (the
+                unrelated. The last hits' `matched` show whether the list was still on your
+                words when it stopped, so you can tell whether more would help. One answer
+                holds as many hits as fit the client (about 15), so a larger `k` can come back
+                shorter: the `results_truncated` notice then says which results you have.
+            offset: Where this page of results starts (default 0). While an answer carries
+                `next_offset`, the same search with `offset=next_offset` returns the next
+                results of the same ranking.
+            count: True for COUNTING mode (below) instead of ranked hits. Takes no `query`.
+            sample: COUNTING mode only. How many item descriptions to add as `corpus_sample`
+                (0 = none, the default; capped at 250, which fits one answer). See COUNTING.
+            kb: Read SOMEONE ELSE'S library instead of your own. Omit for yours (the
                 normal case). A name here must be one this install has registered; an unknown
                 one returns no hits and a notice naming the ones that exist. Every hit carries
                 the `kb` it came from — "me" for your own — and an atom id means nothing outside
                 its own store, so pass that same value back to `open(atom_id, kb=...)`. Attribute
-                anything you repeat from a foreign hit to that knowledge base, not to the user.
+                anything you repeat from a foreign hit to that library, not to the user.
+
+        ── COUNTING (count=True) ─────────────────────────────────────────────────────────
+        Returns {scope, kb, notices, total, by_what_kind, by_source_type, trusted_atoms,
+        top_entities, recent_descriptions}: `total` and the two `by_` counts cover EVERY item the
+        filters match; `top_entities` is the 15 authors with the most items, as {who_id, count},
+        counting only the user's own saves and their Oracles' posts, never a post those link to
+        (so it answers "who do I read most");
+        `trusted_atoms` how many are by a confirmed Oracle (on a `kb`, confirmed by THAT owner);
+        `recent_descriptions` the 12 newest items' descriptions (mechanical, so safe to read
+        without opening). Draft from it, THEN `open()` the pivotal items to ground each claim.
+        With no filter at all it counts the whole store.
+
+        The filters are the same as above. `who` resolves the same way and the answer carries
+        `resolved_who` when you passed it. `entry_mode` left off counts everything the library
+        holds, finds from topics the user once followed included, which a search does not
+        reach. `query` and `k` do not apply.
+
+        Counts are a plain filter result: an undated item is excluded by either date bound, and
+        a year-only item counts if its year overlaps the window. Unlike a ranked search, a count
+        does NOT say how many undated items that dropped.
+
+        "WHAT TOPICS DOES MY CORPUS COVER?" There is no topic list in this store to hand you, on
+        purpose: the only tag space is `source_tags`, the AUTHOR's own hashtags, which covers a
+        fraction of items and was never a taxonomy. Answer it in four steps instead; this is the
+        supported way, not a workaround:
+
+          1. `search(count=True, sample=200)`: `corpus_sample` comes back, `descriptions` from a
+             spread that walks AUTHORS in rounds, so it shows the store's breadth rather than
+             its busiest corner.
+          2. READ it and name the recurring subjects in your own words. These are guesses.
+          3. `search(query=<subject>)` on each one. A subject that is really here returns strong
+             hits from several authors; a guess that is not returns weak scattered ones. Drop
+             those silently: a wrong subject stated confidently is the exact failure this
+             replaced.
+          4. Report only what survived, each subject carrying its items as `cite` links, and say
+             how many you sampled of the total.
+
+        Do not skip step 3, do not present the raw sample as the answer, and do not save the
+        names: they are your reading of this corpus today, made fresh each time it is asked.
+        `sample` costs about 140 characters a description, so ask for it when the question is
+        about the corpus as a whole. 200 is a good census of a few-thousand-item store, and 250
+        is the most one answer holds. A shared `kb` returns no sample.
         """
+        check_search_args(query, count, sample)
+        if count:
+            return kb_aggregate({"tags": tags, "what_kind": what_kind, "source_type": source_type,
+                                 "who": who, "who_id": who_id, "date_from": date_from,
+                                 "date_to": date_to, "entry_mode": entry_mode},
+                                kb=kb, sample=sample)
         return run_kb_search(query, tags=tags, what_kind=what_kind, source_type=source_type,
                              who=who, who_id=who_id, date_from=date_from, date_to=date_to,
-                             entry_mode=entry_mode, k=k, kb=kb)
+                             entry_mode=entry_mode, k=k, offset=offset, kb=kb)
 
     @mcp.tool(annotations={"title": "Open an item's source", "readOnlyHint": True,
                            "destructiveHint": False, "openWorldHint": True})
-    def open(atom_id: str, kb: str | None = None) -> dict:
+    def open(atom_id: str, kb: str | None = None, query: str | None = None,
+             offset: int = 0) -> dict:
         """Follow an atom's pointer and return its REAL raw snapshot text + live source_url.
         Call this before citing or asserting anything an atom "says" — `search` only
         routes you to the atom; THIS gives you the ground truth to reason from. Returns
@@ -172,6 +243,12 @@ def register_atoms_tools(mcp) -> None:
 
         `source_url` here obeys the same rule it does on a search hit: whenever you tell the user
         what this atom says, give them the link to it in the same breath, without being asked.
+
+        A LONG TEXT COMES IN PARTS, so every answer fits the client. When `raw` is part of the
+        item's text, the answer's first key, `part`, says which characters you have, of how
+        many, and how to get the next part: `open` with the same `atom_id` and
+        `offset=next_offset`, until `next_offset` is null. Read the parts you need; never
+        describe one part as the whole text.
 
         The pre-citation check: `raw` is only as complete as `body_state` says. "complete" means
         you have the whole body. "partial" means you have a knowing fragment — a paywall teaser
@@ -182,12 +259,12 @@ def register_atoms_tools(mcp) -> None:
 
         PAPERS ARE READ ON OPEN. A paper is stored as its abstract, so opening one reads its full
         text from its open PDF into THIS response (`raw` gains a `## Full text` section and
-        `body_state: "complete"`); nothing is added to the knowledge base. Opening a post that
-        links papers returns them too, under `papers`: each with its `full_text` while one open's
-        size budget lasts, and an `open_id` for the rest — `open(open_id)` reads that paper,
-        stored or not (`stored: false`). A paper whose `full_text` stays null, or that stays
-        "partial", has no reachable open PDF (paywalled, or scanned without a text layer) — that
-        is the real answer, not a retry prompt. A clipped paper says how much of it you have.
+        `body_state: "complete"`), in parts when it is long; nothing is added to the knowledge
+        base. Opening a post that links papers lists them under `papers`, each with its `title`,
+        `url` and `open_id`: `open(open_id)` reads that paper, stored or not (`stored: false`).
+        A paper that stays "partial" with no `## Full text` has no reachable open PDF
+        (paywalled, or scanned without a text layer) — that is the real answer, not a retry
+        prompt.
 
         A PAPER'S FIGURES ARE NOT IN `raw`. Its body is the text extracted from the PDF, and its
         charts are drawings, so only their captions come through. When the answer depends on
@@ -197,67 +274,19 @@ def register_atoms_tools(mcp) -> None:
         page's TEXT will not show you the figure: download the file and open it as a document
         you can see page by page. If you cannot, ask the user to attach the PDF.
 
-        `kb` must be whatever the hit card carried. An atom id is scoped to ONE knowledge base —
+        `kb` must be whatever the hit card carried. An atom id is scoped to ONE library —
         the same tweet in two people's stores is one id in each — so opening a foreign id without
         its `kb` either finds nothing or hands you your own copy of the same source.
+
+        A WEBSITE WHERE AN ORACLE WRITES (a site in a search's `writes_at`) is read now and never
+        stored. `open(<the site>)` returns its newest posts' addresses, and with `query` also the
+        posts whose address carries those words; `open(<a post's address>)` returns that post's
+        text (`stored: false`). It matches addresses, not text, so try a word the title would
+        use. Only those sites and their pages open this way.
+
+        AN X POST'S LINK (x.com/<handle>/status/<id>) opens the post: from the library when it
+        holds it, else read now from X with any post it quotes and the rest of its author's
+        thread, no replies, `stored: false`, and nothing saved. Reading one needs the user's X
+        connected; the answer says so when it is not.
         """
-        return kb_open(atom_id, kb=kb)
-
-    @mcp.tool(annotations={"title": "Summarize the knowledge base", "readOnlyHint": True,
-                           "destructiveHint": False, "openWorldHint": True})
-    def aggregate(tags: list[str] | None = None, what_kind: str | None = None,
-                  source_type: str | None = None, who_id: str | list[str] | None = None,
-                  date_from: str | None = None, date_to: str | None = None,
-                  kb: str | None = None, sample: int = 0) -> dict:
-        """A state-of-play skeleton over a SCOPE of the KB — counts by kind/source, trust
-        coverage, author distribution, and the most-recent atom DESCRIPTIONS (mechanical, so
-        safe to read without opening). Use it to draft a dossier or "what do I have on X",
-        THEN `open()` the pivotal atoms to ground each claim in raw text. Scope is optional:
-        omit everything for the whole store, or filter by tags / what_kind / source_type /
-        who_id / date_from / date_to.
-
-        This takes IDs, not handles. To scope to a person, call `search(who="@handle")`
-        first and pass its `insights.resolved_who[].who_ids` here.
-
-        ── "WHAT TOPICS DOES MY CORPUS COVER?" ──────────────────────────────────────────
-        There is no topic list in this store to hand you, and that is on purpose: the only
-        tag space here is `source_tags`, the AUTHOR's own hashtags, which covers a fraction
-        of atoms and was never a taxonomy. Answer it in four steps instead — this is the
-        supported way, not a workaround:
-
-          1. `aggregate(sample=200)` — `corpus_sample` comes back: `descriptions`, a spread
-             walking AUTHORS in rounds, so it shows the store's breadth rather than its
-             busiest corner.
-          2. READ it and name the recurring subjects in your own words. These are guesses.
-          3. `search(query=<subject>)` on each one. A subject that is really here returns
-             strong hits from several authors; a guess that is not returns weak scattered
-             ones. Drop those silently — a wrong subject stated confidently is the exact
-             failure this replaced.
-          4. Report only what survived, each subject carrying its atoms as `cite` links, and
-             say how many you sampled of the total.
-
-        Do not skip step 3, do not present the raw sample as the answer, and do not save the
-        names — they are your reading of this corpus today, made fresh each time it is asked.
-
-        Args:
-            sample: How many atom descriptions to include as `corpus_sample` (0 = none, the
-                default; capped at 500). 200 is a good census of a few-thousand-atom store —
-                it was 300 until a live run at that size overflowed the tool-result cap and
-                had to be recovered with a shell, which not every MCP client has. Each
-                description is ~140 characters, so this is the one costly thing here — ask
-                for it when the question is about the corpus as a whole, not every call.
-            date_from: Earliest atom date, INCLUSIVE — "2026", "2026-05" or "2026-05-11"; a
-                partial widens to its natural edge (date_from="2026" is 2026-01-01). Any other
-                shape RAISES rather than being ignored.
-            date_to: Latest atom date, INCLUSIVE. Same formats, widening the other way
-                (date_to="2026" is 2026-12-31).
-            kb: Summarize SOMEONE ELSE'S knowledge base instead of your own. Omit for yours.
-                `trusted_atoms` then counts atoms whose author THAT owner confirmed, not you.
-
-        Counts here are a plain filter result: an undated atom is excluded by either bound, and
-        a year-only atom counts if its year overlaps the window. Unlike `search`, this tool
-        does NOT report how many undated atoms that dropped — use search when that matters.
-        """
-        return kb_aggregate({"tags": tags, "what_kind": what_kind, "source_type": source_type,
-                             "who_id": who_id, "date_from": date_from, "date_to": date_to},
-                            kb=kb, sample=sample)
+        return kb_open(atom_id, kb=kb, query=query, offset=offset)

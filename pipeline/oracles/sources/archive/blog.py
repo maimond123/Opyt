@@ -1,9 +1,11 @@
 """Resume sitemap, feed and hub listings one HTTP page at a time, then read individual articles.
 
-Which listed pages are posts is `post_pages`'s decision: the sitemap phase skips child sitemaps a
-CMS files under a non-post type, the feed phase keeps the feed's post links, the select phase marks
-each page by whether its address fits them, and a document off the feed is saved only if the page
-labels itself a dated article."""
+Which listed pages are posts is `post_pages`'s decision: the sitemap phase reads only the posts
+children when a CMS names them (else skips the ones it files under a non-post type), the feed phase
+keeps the feed's post links, the select phase marks each page by whether its address fits them,
+and a document off the feed is saved only if the page labels itself a dated article.
+
+A declared path (`a16z.com/disclosures`) is walked under that path only."""
 import time
 from urllib.parse import urljoin, urlsplit
 from xml.etree import ElementTree
@@ -62,8 +64,11 @@ class Blog(Adapter):
                 base, c["baseline"], c["links"], c["indexes"], author_name=spec.get("author"))
             since = parse_ts(spec.get("since"))
             shapes = post_pages.learn(c.get("feed", []), base)
+            scope = urlsplit(base).path.rstrip("/")
             docs = []
             for entry in selected:
+                if scope and not urlsplit(entry["url"]).path.startswith(scope):
+                    continue
                 if since and entry.get("lastmod") and ingest_blog._lastmod_before(entry["lastmod"], since):
                     continue
                 key = ingest_blog.canon_post_url(entry["url"])
@@ -77,7 +82,11 @@ class Blog(Adapter):
             response = request(requests.get, url, timeout=20, headers={"User-Agent": "Mozilla/5.0"})
             if phase == "sitemap" and c.get("indexed") and response.status_code in (404, 410):
                 raise RuntimeError("a listed child sitemap disappeared")
-            if response.status_code not in (404, 410):
+            # A guessed path (a sitemap or feed probe, a hub path) that answers 403 is not there:
+            # Medium refuses every path it does not serve (gavin-baker.medium.com/wp-sitemap.xml
+            # was retried ten times and the walk never reached its feed). A listed page still retries.
+            guessed = phase in ("feed", "hub") or (phase == "sitemap" and not c.get("indexed"))
+            if response.status_code not in ((403, 404, 410) if guessed else (404, 410)):
                 response.raise_for_status()
                 if response.headers.get("cf-mitigated") == "challenge":
                     raise RuntimeError("archive page is a challenge")
@@ -89,9 +98,9 @@ class Blog(Adapter):
                     if c.get("indexed") and (root is None or not root.tag.endswith(("urlset", "sitemapindex"))):
                         raise RuntimeError("a child sitemap was malformed")
                     if root is not None and root.tag.endswith("sitemapindex"):
-                        children = [child for child in (urljoin(url, n.text.strip()) for n in root.iter()
-                                                        if n.tag.rsplit("}", 1)[-1] == "loc" and n.text)
-                                    if not post_pages.filed_as_nonpost(child)]
+                        children, _typed = discover.children_to_read(
+                            [urljoin(url, n.text.strip()) for n in root.iter()
+                             if n.tag.rsplit("}", 1)[-1] == "loc" and n.text])
                         # A valid index replaces the alternative sitemap probes.
                         c["urls"] = list(dict.fromkeys(children + (
                             c["urls"] if c.get("indexed") else [])))

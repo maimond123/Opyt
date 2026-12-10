@@ -6,13 +6,20 @@ answers empty rather than "no such table") or a file peer (opened read-only by
 `peers.open_peer`). `reads.open_store` picks which and hands this class the open connection; the
 served counterpart is `served.ServedKB`, and both meet `reads.KnowledgeBase`.
 
-Retrieval + data only, no model — the host model reasons over what these return. Opening a paper,
-or a post that links papers, on your own store reads their full text into the response
-(`kb/paper_text.py`); the store is never written.
+Retrieval + data only, no model — the host model reasons over what these return. Opening a paper
+on your own store reads its full text into the response (`kb/paper_text.py`), and opening an X
+post's link the store lacks reads the post and its thread from X (`kb/ingest_x.py`); the store is
+never written.
+
+Every answer here fits one client's tool result (`answer_size`): a search is one page of hits from
+`offset`, and an opened text longer than one part comes in parts from `offset`. Both are cut here,
+where every read of a SQLite store passes, so this computer and the sharing service cut the same
+way.
 """
 from __future__ import annotations
 
-from pipeline.kb import paper_text, schema
+from pipeline import answer_size
+from pipeline.kb import ingest_x, link_router, paper_text, schema, site_links
 from pipeline.retrieval import cards, notices
 from pipeline.retrieval import corpus_census as census
 from pipeline.retrieval.engine import json_obj, search_atoms
@@ -28,20 +35,10 @@ from pipeline.retrieval.filters import (
 from pipeline.retrieval.peers import LOCAL_KB
 from pipeline.retrieval.who import author_ids
 
-# ── The frontier block ──────────────────────────────────────────────────────────
-# A default search ranks its full k over HUMAN_ATTESTED atoms and returns keyword-discovered
-# ones beside that list, never inside it. No score is compared across provenances.
-FRONTIER_BLOCK_CAP = 8
-
-
-def _frontier_block(conn, query, *, kb_name, slugs, what_kind, source_type, who_id,
-                    d_from, d_to) -> dict:
-    """The labeled frontier section of a default search: its own ranked list, capped. Every
-    caller filter applies here too."""
-    run = search_atoms(conn, query, tags=slugs, what_kind=what_kind,
-                       source_type=source_type, who_id=who_id, date_from=d_from, date_to=d_to,
-                       entry_mode="frontier", k=FRONTIER_BLOCK_CAP)
-    return {"hits": [cards.hit_card(h, kb_name) for h in run.hits], "candidates": run.candidates}
+# The `entry_mode`s whose atoms rank an author in `top_entities`. An allow-list, so a new mode is
+# excluded by default; `author_referenced` is left out because a linked post is evidence the
+# saved post cites, not a sign the user reads its author.
+_RANKS_AUTHORS: tuple[str, ...] = ("user-saved", "oracle-footprint")
 
 
 class LocalKB:
@@ -58,34 +55,30 @@ class LocalKB:
     def close(self) -> None:
         self.conn.close()
 
-    def search(self, query: str, *, tags=None, what_kind=None, source_type=None, who_id=None,
-               who=None, date_from=None, date_to=None, entry_mode=None, k: int = 8) -> dict:
-        """The search over this store — see `reads.run_kb_search` for the envelope."""
+    def search(self, query: str | None, *, tags=None, what_kind=None, source_type=None,
+               who_id=None, who=None, date_from=None, date_to=None, entry_mode=None,
+               k: int = 8, offset: int = 0) -> dict:
+        """The search over this store — see `reads.run_kb_search` for the envelope. One page:
+        the ranking runs to `offset + k` and the hits from `offset` are kept, as many as fit
+        `answer_size.BUDGET`. A keyword score does not depend on how deep the run goes, so
+        consecutive pages continue one ranking."""
         conn, kb_name = self.conn, self.name
         slugs = slug_tags(tags)
         d_from = date_bound(date_from, end=False)
         d_to = date_bound(date_to, end=True)
         who_id, resolved = author_ids(conn, who, who_id)
-        # The default scope is HUMAN_ATTESTED; the frontier population is answered beside it.
+        # The default scope is HUMAN_ATTESTED: an older library's topic finds stay stored, unsearched.
         scope = list(schema.HUMAN_ATTESTED) if entry_mode is None else entry_mode
         run = search_atoms(conn, query, tags=slugs,
                            what_kind=what_kind, source_type=source_type, entry_mode=scope,
-                           who_id=who_id, date_from=d_from, date_to=d_to, k=k)
-        block, block_error = None, None
-        if entry_mode is None:
-            try:
-                block = _frontier_block(conn, query, kb_name=kb_name, slugs=slugs,
-                                        what_kind=what_kind, source_type=source_type,
-                                        who_id=who_id, d_from=d_from, d_to=d_to)
-            except Exception as e:      # fail-safe: a second list may not cost the first one
-                block, block_error = {"hits": [], "candidates": None}, f"{type(e).__name__}: {e}"
+                           who_id=who_id, date_from=d_from, date_to=d_to, k=offset + k)
         applied = applied_filters(slugs, what_kind, source_type, who_id, d_from, d_to, entry_mode)
         # `scope`, not `entry_mode`, or every cost is computed over the wrong population.
         costs = filter_costs(conn, tags=slugs, what_kind=what_kind,
                              source_type=source_type, who_id=who_id,
                              date_from=d_from, date_to=d_to, entry_mode=scope)
         if entry_mode is None:
-            # Dropping the default scope would return the frontier block, already shown in full.
+            # The default scope is no filter the caller can drop: nothing outside it is searched.
             costs.pop("entry_mode", None)
         facts = notices.gather_facts(conn, slugs)
         insights = notices.insights(run.hits, resolved=resolved, filter_cost=costs,
@@ -95,14 +88,19 @@ class LocalKB:
                                      kb_name=kb_name, kb_label=self.label)
         out = {"hits": [cards.hit_card(h, kb_name) for h in run.hits], "notices": told,
                "insights": insights, "trace": notices.trace(run, applied, kb_name)}
-        if block is not None:
-            out["frontier_atoms"] = block
-            if block_error:
-                told.append(notices.frontier_block_failed(block_error))
-        return out
+        if kb_name == LOCAL_KB and (sites := site_links.writes_at(conn, out["hits"])):
+            out["writes_at"] = sites
+        return _one_page(out, offset, run.ranked, run.pool_saturated)
 
-    def open_atom(self, atom_id: str) -> dict:
-        """Open one atom of this store — see `reads.kb_open`."""
+    def open_atom(self, atom_id: str, query: str | None = None,
+                  offset: int | None = 0) -> dict:
+        """Open one atom of this store — see `reads.kb_open`. A text longer than one part comes
+        in parts from `offset` (`_in_parts`); None returns the whole text, for a reader-view page,
+        which is a document and not a tool answer."""
+        return _in_parts(self._open(atom_id, query), offset)
+
+    def _open(self, atom_id: str, query: str | None) -> dict:
+        """The atom with its whole text."""
         conn, kb_name = self.conn, self.name
         # LEFT so an atom with no author entity row still opens; the name only labels `cite`.
         sel = ("SELECT a.atom_id, a.source_type, a.what_kind, a.who_id, a.when_ts, a.when_precision, "
@@ -110,13 +108,20 @@ class LocalKB:
                "FROM atoms a LEFT JOIN entities e ON e.entity_id = a.who_id WHERE a.atom_id=?")
         row = conn.execute(sel, (atom_id,)).fetchone()
         own = kb_name == LOCAL_KB          # full text is read on your own store only
-        if row is None and own and (alias := paper_text.record_id(conn, atom_id)):
+        tid = link_router.parse_tweet_id(atom_id) if row is None else None
+        if tid:                            # an X post's link opens the store's copy of the post
+            row = conn.execute(sel, (f"x:{tid}",)).fetchone()
+        elif row is None and own and (alias := paper_text.record_id(conn, atom_id)):
             row = conn.execute(sel, (alias,)).fetchone()     # a paper's URL or other id
         if row is None:
             try:
-                live = paper_text.open_unstored(atom_id) if own else None
+                if tid:                    # one this store lacks is read from X now
+                    live = ingest_x.open_unstored(atom_id, tid) if own else None
+                else:
+                    live = site_links.open_link(conn, atom_id, query) if own else None
+                    live = live or (paper_text.open_unstored(atom_id) if own else None)
             except Exception:
-                live = None       # a paper we could not read live is simply not found
+                live = None       # a page or paper we could not read live is simply not found
             return {**live, "kb": kb_name} if live else {
                 "atom_id": atom_id, "kb": kb_name, "error": "not found"}
         raw = schema.read_body(conn, row["atom_id"])
@@ -129,9 +134,8 @@ class LocalKB:
                 # The record holds the abstract; the full text is read now and never stored. An
                 # older record may hold the whole text already.
                 if raw is not None and body_state != "complete" and (text := paper_text.of_record(row)):
-                    block, clipped = paper_text.section(text, paper_text.BUDGET)
-                    raw += block
-                    body_state = "partial" if clipped else "complete"
+                    raw += paper_text.section(text)
+                    body_state = "complete"
             elif own:
                 papers = paper_text.linked(conn, row["atom_id"], raw) or None
         except Exception:
@@ -148,14 +152,15 @@ class LocalKB:
             # The same pre-rendered link a hit carries.
             "cite": cards.cite(row["source_url"], row["_who_name"], row["source_type"], row["when_ts"]),
             "description": row["description"],
-            "raw": raw,                               # the stored snapshot — assert from this
-            "raw_available": raw is not None,
+            # Ahead of `raw`, so it is read before the text it qualifies.
             "body_state": body_state,   # "partial" → do not present raw as the whole thing
             "body_basis": body_basis,
+            "raw": raw,                               # the stored snapshot — assert from this
+            "raw_available": raw is not None,
             "payload": payload,                       # source-shaped extras, verbatim
         }
         if papers:
-            out["papers"] = papers                    # the post's papers, full text within budget
+            out["papers"] = papers                    # the post's papers, each opened by its id
         return out
 
     def aggregate(self, scope: dict, sample: int = 0) -> dict:
@@ -164,14 +169,19 @@ class LocalKB:
         tags = slug_tags(scope.get("tags"))
         what_kind = scope.get("what_kind")
         source_type = scope.get("source_type")
-        who_id = scope.get("who_id")
+        who = scope.get("who")
+        who_id, resolved = author_ids(conn, who, scope.get("who_id"))
+        told = notices.who_notices(who, resolved, kb_name=kb_name, kb_label=self.label)
+        # Only when `who` was passed, as on a search: an empty list means it matched nobody.
+        who_key = {} if resolved is None else {"resolved_who": resolved}
         d_from = date_bound(scope.get("date_from"), end=False)
         d_to = date_bound(scope.get("date_to"), end=True)
-        cand = candidate_atom_ids(conn, tags, what_kind, source_type, who_id, d_from, d_to)
+        cand = candidate_atom_ids(conn, tags, what_kind, source_type, who_id, d_from, d_to,
+                                  entry_mode=scope.get("entry_mode"))
         if cand is not None and not cand:
             return {"scope": scope, "kb": kb_name, "total": 0,
-                    "notices": [{"code": "scope_matched_nothing",
-                                 "message": "No atoms match this scope."}]}
+                    "notices": [*told, {"code": "scope_matched_nothing",
+                                        "message": "No atoms match this scope."}], **who_key}
         frag, params = in_clause(cand, "a")
         base = "FROM atoms a WHERE 1=1" + frag
 
@@ -187,9 +197,12 @@ class LocalKB:
             f"JOIN (SELECT DISTINCT head FROM ({schema.ROSTER_HEADS_SQL})) o "
             f"ON o.head = COALESCE(e.canonical_id, e.entity_id) "
             f"WHERE 1=1{frag}", params).fetchone()[0]
+        # Who the user reads: their own saves and their Oracles' posts, never a post one of those
+        # links to (docs/plans/2026-12-07-linked-posts-dont-rank-authors.md).
+        modes = list(_RANKS_AUTHORS)
         entities = [{"who_id": r[0], "count": r[1]} for r in conn.execute(
-            f"SELECT a.who_id, COUNT(*) c {base} GROUP BY a.who_id ORDER BY c DESC LIMIT 15",
-            params)]
+            f"SELECT a.who_id, COUNT(*) c {base} AND {entry_mode_clause(modes)} "
+            f"GROUP BY a.who_id ORDER BY c DESC LIMIT 15", [*params, *modes])]
         top = [{"atom_id": r[0], "description": r[1], "who_id": r[2], "when_ts": r[3]}
                for r in conn.execute(
                    f"SELECT a.atom_id, a.description, a.who_id, a.when_ts {base} "
@@ -200,7 +213,7 @@ class LocalKB:
         return {
             "scope": scope,
             "kb": kb_name,                     # which store these counts describe
-            "notices": [],                     # same shape as search's, so a host reads one channel
+            "notices": told,                   # same shape as search's, so a host reads one channel
             "total": total,
             "by_what_kind": by_kind,
             "by_source_type": by_source,
@@ -208,47 +221,44 @@ class LocalKB:
             "top_entities": entities,
             "recent_descriptions": top,        # mechanical cards; open() to ground any claim
             **({"corpus_sample": spread} if spread else {}),
+            **who_key,
         }
 
-    def feed(self, *, since=None, since_id=None, limit: int = 50, entry_mode=None,
-             date_from=None, date_to=None) -> dict:
-        """The arrivals feed of this store — see `reads.kb_feed`."""
-        conn, kb_name = self.conn, self.name
-        modes = ([entry_mode] if isinstance(entry_mode, str)
-                 else list(entry_mode) if entry_mode else list(schema.HUMAN_ATTESTED))
-        limit = max(1, limit)
-        d_from = date_bound(date_from, end=False)
-        d_to = date_bound(date_to, end=True)
-        cand = candidate_atom_ids(conn, None, None, None, None, d_from, d_to)
-        if cand is not None and not cand:
-            return {"kb": kb_name, "notices": [], "items": [],
-                    "next": ({"since": since, "since_id": since_id} if since else None),
-                    "more": False}
-        frag, cparams = in_clause(cand, "a")
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(atoms)")}
-        seen = ("COALESCE(a.promoted_at, a.first_seen)" if "promoted_at" in cols
-                else "a.first_seen")
-        where = entry_mode_clause(modes) + frag
-        params: list = [*modes, *cparams]
-        if since:
-            where += f" AND ({seen} > ? OR ({seen} = ? AND a.atom_id > ?))"
-            params += [since, since, since_id or ""]
-            order, probe = "ASC", limit + 1     # the +1 is the `more` probe
-        else:
-            order, probe = "DESC", limit        # seed page: newest N, nothing "more" by design
-        rows = conn.execute(
-            f"SELECT a.atom_id, a.description, a.source_url, a.who_id, e.name, a.when_ts, "
-            f"{seen}, a.source_type, a.what_kind, a.entry_mode "
-            f"FROM atoms a LEFT JOIN entities e ON e.entity_id = a.who_id "
-            f"WHERE {where} ORDER BY {seen} {order}, a.atom_id {order} LIMIT ?",
-            [*params, probe]).fetchall()
-        more = since is not None and len(rows) > limit
-        rows = rows[:limit]
-        if not since:
-            rows.reverse()                          # one shape: the body is always ascending
-        items = [{"atom_id": r[0], "description": r[1], "source_url": r[2], "who_id": r[3],
-                  "who": r[4], "when_ts": r[5], "seen_at": r[6], "source_type": r[7],
-                  "what_kind": r[8], "entry_mode": r[9]} for r in rows]
-        nxt = ({"since": items[-1]["seen_at"], "since_id": items[-1]["atom_id"]} if items
-               else {"since": since, "since_id": since_id} if since else None)
-        return {"kb": kb_name, "notices": [], "items": items, "next": nxt, "more": more}
+
+def _in_parts(answer: dict, offset: int | None) -> dict:
+    """`answer` with the part of its `raw` from `offset` (`answer_size.text_part`): unchanged when
+    the text fits whole or `offset` is None. A paged answer leads with its `part` sentence and
+    `body_state`, so a model reads that it holds part of the text before the text itself."""
+    raw = answer.get("raw")
+    if offset is None or not isinstance(raw, str):
+        return answer
+    part = answer_size.text_part(raw, offset)
+    if not part:
+        return answer
+    if "error" in part:
+        return {"atom_id": answer.get("atom_id"), "error": part["error"]}
+    rest = {key: value for key, value in answer.items() if key not in part}
+    return {"part": part.pop("part"), "body_state": part.pop("body_state"), **rest, **part}
+
+
+def _one_page(out: dict, offset: int, ranked: int, at_least: bool) -> dict:
+    """The search answer from `offset`, shortened to `answer_size.BUDGET`, with `next_offset`
+    while more ranked and a `results_truncated` notice when the page shows less than matched.
+    `next_offset` and the notice ride a first page only when more matched, as before paging."""
+    out["hits"] = out["hits"][offset:]
+    told = out["notices"]
+    # Where the engine's list places it: before `weak_match`, which closes the notices.
+    at = next((i for i, n in enumerate(told) if n.get("code") == "weak_match"), len(told))
+
+    def placed(shown: int, nxt: int | None) -> list[dict]:
+        cut = notices.results_truncated(offset, shown, ranked, at_least, nxt)
+        return [*told[:at], cut, *told[at:]]
+
+    # Measured with a notice in place, so the one written after the cut still fits.
+    out["notices"] = placed(len(out["hits"]), offset + len(out["hits"]))
+    shown = answer_size.shorten(out, "hits")
+    nxt = offset + shown if shown and ranked > offset + shown else None
+    out["notices"] = placed(shown, nxt) if ranked > offset + shown else told
+    if offset or nxt is not None:
+        out["next_offset"] = nxt
+    return out

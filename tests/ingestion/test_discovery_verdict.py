@@ -40,21 +40,32 @@ def test_a_redirect_to_a_known_source_merges_silently():
     assert v.verdict == "merge" and v.reasons == ()
 
 
-def test_theirs_but_nothing_to_pull_is_also():
-    """A GitHub account with no public repositories: theirs, and nothing to pull."""
-    c = Candidate("github.com/someone", "https://github.com/someone", post_count=2)
-    v = _one(c, Facts(c.key, True, frozenset({ROOT}), None, False))
-    assert v.verdict == "also" and v.reasons == ("github.com",)
+@pytest.mark.parametrize("c", [
+    Candidate("github.com/someone", "https://github.com/someone", post_count=2),
+    Candidate("github.com/bowang-lab", "https://github.com/orgs/bowang-lab",
+              declared="in their X bio")])
+def test_a_github_account_gets_no_row(c):
+    """Ruled 2026-12-05: OPYT keeps the repos their posts link, never their GitHub account, linked
+    from their posts and linking back or declared in their bio."""
+    assert _one(c, Facts(c.key, True, frozenset({ROOT}), None, True)).verdict == "drop"
 
 
-def test_a_site_whose_publishing_is_unknown_is_sure_when_it_links_back():
-    """executor.sh: Rhys's product, linked in 24 posts, linking back. A home page shows no feed
-    tag either way (chrisbarber.co, a personal site, carries none), so it is added; forget removes
-    it if it turns out to be a product."""
+@pytest.mark.parametrize("writes,verdict", [(True, "site"), (False, "also"), (None, "drop")])
+def test_a_website_of_theirs_is_a_link_its_sample_names(writes, verdict):
+    """executor.sh: Rhys's product, linked in 24 posts, linking back. A website is never pulled
+    (2026-12-05): its sample says whether it is where they write (`site`) or a project (`also`),
+    and one not yet sampled waits for a later pass."""
     c = Candidate("executor.sh", "https://executor.sh", post_count=24)
-    v = _one(c, Facts(c.key, True, frozenset({"x.com/rhyssullivan"}), None, None),
+    v = _one(c, Facts(c.key, True, frozenset({"x.com/rhyssullivan"}), None, None, writes=writes),
              ids=frozenset({"x.com/rhyssullivan"}), known=frozenset({"x.com/rhyssullivan"}))
-    assert v.verdict == "sure"
+    assert v.verdict == verdict and v.source_type == "blog"
+
+
+def test_a_custom_domain_substack_is_a_substack():
+    """writing.nikunjk.com is served by Substack: pulled like any Substack, never sampled."""
+    c = Candidate("writing.nikunjk.com", "https://writing.nikunjk.com", declared="in their X bio")
+    v = _one(c, Facts(c.key, True, frozenset({ROOT}), None, True, substack=True))
+    assert v.verdict == "sure" and v.source_type == "substack"
 
 
 def test_a_handle_inside_a_post_never_counts():
@@ -91,18 +102,11 @@ def test_a_declared_orcid_is_sure():
     assert v.verdict == "sure" and v.reasons == ("their ORCID", "on their site")
 
 
-def test_a_declared_site_is_sure_even_unread():
-    """aleximas.com is in his bio; its page could not be read (JavaScript-built)."""
+def test_a_declared_site_that_could_not_be_read_waits_for_a_later_pass():
+    """aleximas.com is in his bio; nothing answered its read, so it is not judged this pass."""
     c = Candidate("aleximas.com", "https://aleximas.com", post_count=4,
                   declared="in their X bio")
-    v = _one(c)
-    assert v.verdict == "sure" and v.reasons == ("in their X bio", "in 4 of their posts")
-
-
-def test_a_declared_org_is_also():
-    c = Candidate("github.com/bowang-lab", "https://github.com/orgs/bowang-lab",
-                  declared="in their X bio")
-    assert _one(c, Facts(c.key, True, frozenset(), None, True)).verdict == "also"
+    assert _one(c).verdict == "drop"
 
 
 @pytest.mark.parametrize("posts", [1, 6])
@@ -117,22 +121,22 @@ def test_one_hop_needs_its_own_link_back():
     """herbiebradley.com is listed on the Pathways author profile. Listed and linking back is
     sure; listed alone is not."""
     c = Candidate("herbiebradley.com", "https://herbiebradley.com", via="pathwaysai.org")
-    sure = _one(c, Facts(c.key, True, frozenset({ROOT}), None, None))
-    assert sure.verdict == "sure" and sure.reasons == ("listed on pathwaysai.org",
+    site = _one(c, Facts(c.key, True, frozenset({ROOT}), None, None, writes=True))
+    assert site.verdict == "site" and site.reasons == ("listed on pathwaysai.org",
                                                        "links back to their X")
-    assert _one(c, Facts(c.key, True, frozenset(), None, None)).verdict == "drop"
+    assert _one(c, Facts(c.key, True, frozenset(), None, None, writes=True)).verdict == "drop"
 
 
-def test_known_sources_get_no_verdict_and_the_order_is_sure_first():
+def test_known_sources_get_no_verdict_and_the_order_is_the_most_linked_first():
     cands = [Candidate("b.example", "https://b.example", post_count=1),
              Candidate("a.example", "https://a.example", post_count=5),
              Candidate(ROOT, "https://x.com/aleximas", declared="on their Substack profile"),
              Candidate("c.example", "https://c.example", post_count=9)]
-    facts = {"a.example": Facts("a.example", True, frozenset({ROOT}), None, True),
-             "b.example": Facts("b.example", True, frozenset({ROOT}), None, True)}
+    facts = {"a.example": Facts("a.example", True, frozenset({ROOT}), None, True, writes=True),
+             "b.example": Facts("b.example", True, frozenset({ROOT}), None, True, writes=True)}
     got = judge(cands, facts, oracle_ids=IDS, known=KNOWN)
     assert [(v.key, v.verdict) for v in got] == [
-        ("a.example", "sure"), ("b.example", "sure"), ("c.example", "drop")]
+        ("a.example", "site"), ("b.example", "site"), ("c.example", "drop")]
 
 
 def test_a_site_declared_on_another_profile_of_theirs_carries_that_profiles_reason():
@@ -140,5 +144,5 @@ def test_a_site_declared_on_another_profile_of_theirs_carries_that_profiles_reas
     is, and says where it was declared."""
     c = Candidate("soren-tools.example", "https://soren-tools.example",
                   declared="on their GitHub profile")
-    v = _one(c, Facts(c.key, True, frozenset(), None, True))
-    assert v.verdict == "sure" and v.reasons == ("on their GitHub profile",)
+    v = _one(c, Facts(c.key, True, frozenset(), None, True, writes=True))
+    assert v.verdict == "site" and v.reasons == ("on their GitHub profile",)

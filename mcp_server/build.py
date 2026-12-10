@@ -19,25 +19,21 @@ from mcp_server.rider_hook import RiderHook
 ICON = Icon(src="https://api.useopyt.com/icon.png", mimeType="image/png", sizes=["512x512"])
 
 # Every unit's tool module and the function that registers it, in registration order.
-#   atoms_tools    — search / open / aggregate, the LLM-free "trusted router" over the atom KB.
-#   oracle_tools   — `oracle`, the "pick your people" screen, and `add_oracle`.
+#   atoms_tools    — search / open, the LLM-free "trusted router" over the atom KB.
+#   oracle_tools   — `oracle`, the "pick your people" screen and the one way to add a person.
 #   onboard_tools  — `onboard`, the setup steps in order.
-#   arrivals_tools — `latest`, what arrived since the user last looked, and why.
 #   hopper_tools   — `hopper`, the one manual "keep this" surface: one link to one atom.
 #   forget_tools   — `forget`, remove atoms, an Oracle, or one of an Oracle's sources.
 #   share_tools    — `share` / `accept` / `unshare`, knowledge-base sharing.
-#   topic_tools    — `watch`: the topics the user follows, checked by the host.
-#   look_tools     — `look`: what the watch sources have on a few named things, now.
+#   look_tools     — `look`: what X and other sources have on a few named things, now.
 #   page_tools     — `reader_view`: the sources behind an answer, on one private page.
 TOOL_MODULES = (
     ("mcp_server.atoms_tools", "register_atoms_tools"),
     ("mcp_server.oracle_tools", "register_oracle_tools"),
     ("mcp_server.onboard_tools", "register_onboard_tools"),
-    ("mcp_server.arrivals_tools", "register_arrivals_tools"),
     ("mcp_server.hopper_tools", "register_hopper_tools"),
     ("mcp_server.forget_tools", "register_forget_tools"),
     ("mcp_server.share_tools", "register_share_tools"),
-    ("mcp_server.topic_tools", "register_topic_tools"),
     ("mcp_server.look_tools", "register_look_tools"),
     ("mcp_server.page_tools", "register_page_tools"),
 )

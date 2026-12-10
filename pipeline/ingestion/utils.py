@@ -4,28 +4,8 @@ Shared helpers used across all ingestion scripts.
 """
 
 import sys
-import yaml
 from datetime import datetime
 from pathlib import Path
-
-from pipeline.config import ConfigNotFoundError
-
-def load_yaml_config() -> dict:
-    """Load the active settings.yaml as a raw dict.
-
-    Resolves through opyt_core.config.config_path() ($OPYT_CONFIG → ~/.opyt → repo default).
-    Raises ConfigNotFoundError rather than exiting. Prefer opyt_core.config.settings() for new code.
-    """
-    from opyt_core.config import config_path
-
-    path = config_path()
-    if not path.exists():
-        raise ConfigNotFoundError(
-            f"settings.yaml not found at {path}. "
-            "Run `onboard`, or copy config/settings.example.yaml to ~/.opyt/settings.yaml."
-        )
-    with open(path) as f:
-        return yaml.safe_load(f)
 
 
 def log(msg: str) -> None:

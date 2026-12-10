@@ -1,9 +1,12 @@
 """
-pipeline/retrieval/reads.py — the read entry points: search, open, aggregate, feed.
+pipeline/retrieval/reads.py — the read entry points: search, open, aggregate.
+
+`aggregate` is no tool of its own: it is what `search(count=True)` answers (`check_search_args`),
+and the sharing service's `/search` route with `count`.
 
 Retrieval + data only, no model — the host model reasons over what these return.
 
-All four take `kb=`: omitted (or "me") is the local store; any other name is a registered peer
+All three take `kb=`: omitted (or "me") is the local store; any other name is a registered peer
 (`peers.py`), either an export file opened read-only or a knowledge base served over HTTPS
 (`served.ServedKB`). Both return the same envelope, so `engine.py` never learns a store can be
 foreign.
@@ -26,11 +29,11 @@ from pipeline.retrieval.served import ServedKB
 
 class KnowledgeBase(Protocol):
     """What a read needs from a knowledge base, local (`local.LocalKB`) or served
-    (`served.ServedKB`). The feed is not here: only the service reads one, from its own exports,
-    so it opens a `LocalKB` directly (`open_local`)."""
+    (`served.ServedKB`)."""
 
-    def search(self, query: str, **call) -> dict: ...
-    def open_atom(self, atom_id: str) -> dict: ...
+    def search(self, query: str | None, **call) -> dict: ...
+    def open_atom(self, atom_id: str, query: str | None = None,
+                  offset: int | None = 0) -> dict: ...
     def aggregate(self, scope: dict, sample: int = 0) -> dict: ...
     def close(self) -> None: ...
 
@@ -84,28 +87,62 @@ def open_store(kb: str | None, as_kb: str | None = None) -> KnowledgeBase:
     return open_local(kb, as_kb)
 
 
-def run_kb_search(query: str, tags: list[str] | None = None, what_kind: str | None = None,
+# The refusal of a search that names nothing to rank by: one sentence, said as an argument error.
+def check_entry_mode(entry_mode: str | list[str] | None) -> None:
+    """Raises `ValueError` naming the modes a search takes when `entry_mode` names another. Only
+    the human-attested modes are searched: an older library's topic finds
+    (`entry_mode='frontier'`) stay stored, outside search (ruled 2026-12-07)."""
+    modes = [entry_mode] if isinstance(entry_mode, str) else list(entry_mode or [])
+    if other := [m for m in modes if m not in schema.HUMAN_ATTESTED]:
+        raise ValueError(f"entry_mode takes {', '.join(map(repr, schema.HUMAN_ATTESTED))}; "
+                         f"not {', '.join(map(repr, other))}. Finds from a followed topic are no "
+                         f"longer searched, since topics were retired.")
+
+
+NO_QUERY = ("Pass `query` to search by words, `date_from` (and `date_to`) for the newest items "
+            "in a date range, or count=True to count what the filters match.")
+
+
+def check_search_args(query: str | None, count: bool, sample: int) -> None:
+    """A `search` call is one of two reads: count=True is `kb_aggregate` (counts over every
+    match), else `run_kb_search` (the top `k` hits for `query`, or the newest in a date range).
+    Raises `ValueError` naming the fix when the call mixes the two modes' arguments; the filters
+    belong to both. A ranked call with nothing to rank by is `run_kb_search`'s own refusal
+    (`NO_QUERY`), so the service's search route makes it too.
+
+    `k` is not checked: it is defaulted, so a count call cannot be told from one that set it, and
+    a count ignores it."""
+    if count and query and query.strip():
+        raise ValueError("count=True counts every item the filters match and takes no `query`. "
+                         "Drop `query` to count, or drop `count` to rank items by it.")
+    if not count and sample:
+        raise ValueError("`sample` goes with count=True: it adds a spread of item descriptions "
+                         "to the counts. Add count=True, or drop `sample`.")
+
+
+def run_kb_search(query: str | None, tags: list[str] | None = None, what_kind: str | None = None,
                   source_type: str | None = None, who_id: str | list[str] | None = None,
                   who: str | None = None, date_from: str | None = None,
                   date_to: str | None = None, entry_mode: str | list[str] | None = None,
-                  k: int = 8, kb: str | None = None, as_kb: str | None = None) -> dict:
-    """Keyword retrieval over atoms → `{hits, notices, insights, trace, frontier_atoms}`.
+                  k: int = 8, offset: int = 0, kb: str | None = None,
+                  as_kb: str | None = None) -> dict:
+    """Keyword retrieval over atoms → `{hits, notices, insights, trace}`.
 
     `hits` are ranked routing cards (an excerpt of the body + pointer), never a content claim —
     the host `open()`s an atom to assert what it says. `notices` are finished sentences meant to
     be repeated verbatim (filters, resolution, truncation); `insights` are values describing the
     evidence (author/source/topic distributions, date span, filter cost); `trace` is values
-    describing what the engine did (candidates, ranked, cutoff). Only `notices` is recited.
+    describing what the engine did (candidates, ranked, pool_saturated). Only `notices` is recited.
 
-    `entry_mode` decides the shape of the answer:
-
-      • absent (the default) → sectioned. `hits` is the full k over HUMAN_ATTESTED atoms, and
-        `frontier_atoms` carries keyword-discovered ones as their own capped list. If
-        that block fails, it is empty and a `frontier_block_failed` notice says so.
-      • given → one list scoped to those modes; no `frontier_atoms` key.
+    `entry_mode` absent searches every HUMAN_ATTESTED mode; given, it narrows to those modes,
+    and a mode outside HUMAN_ATTESTED raises `ValueError` (`check_entry_mode`).
 
     `who` (handle/URL, resolved via `resolve_who`) and `who_id` (exact) both restrict authorship
     and union when both are given; an unresolvable `who` matches nothing rather than widening.
+
+    With no `query` (None or blank) the hits are the newest atoms by publication date, newest
+    first, under the same filters: "what is new" is a date range with no query. That needs a date
+    bound, so a call with neither a query nor one raises `ValueError` (`NO_QUERY`).
 
     `date_from`/`date_to` bound the atom's own date, inclusive; a malformed bound raises
     `ValueError` (see `date_bound`). An undated atom is excluded and counted in
@@ -113,18 +150,25 @@ def run_kb_search(query: str, tags: list[str] | None = None, what_kind: str | No
 
     `payload` is returned verbatim, never filtered on (its keys are source-specific).
 
+    One page: up to `k` hits from `offset`, as many as fit one answer (`answer_size.BUDGET`),
+    with `next_offset` where the next page starts while more matched (`local._one_page`).
+
     `kb` picks the knowledge base (omitted or "me" is your own); every hit carries its `kb`.
     `as_kb` relabels that store in the envelope only (see `_label_as`)."""
-    # Checked before anything opens: a malformed bound fails as an argument error, on a served
-    # peer too (its service would otherwise answer 400 and read as an unreachable store).
-    date_bound(date_from, end=False)
-    date_bound(date_to, end=True)
+    # Checked before anything opens: a malformed bound, or nothing to rank by, fails as an
+    # argument error, on a served peer too (its service would otherwise answer 400 and read as an
+    # unreachable store).
+    bounds = (date_bound(date_from, end=False), date_bound(date_to, end=True))
+    check_entry_mode(entry_mode)
+    query = query if query and query.strip() else None
+    if query is None and not any(bounds):
+        raise ValueError(NO_QUERY)
     try:
         store = open_store(kb, as_kb)
         try:
             return store.search(query, tags=tags, what_kind=what_kind, source_type=source_type,
                                 who_id=who_id, who=who, date_from=date_from, date_to=date_to,
-                                entry_mode=entry_mode, k=k)
+                                entry_mode=entry_mode, k=k, offset=offset)
         finally:
             store.close()
     except peers.PeerUnavailable as e:
@@ -134,18 +178,25 @@ def run_kb_search(query: str, tags: list[str] | None = None, what_kind: str | No
                 "trace": {"kb": kb}}
 
 
-def kb_open(atom_id: str, kb: str | None = None, as_kb: str | None = None) -> dict:
+def kb_open(atom_id: str, kb: str | None = None, as_kb: str | None = None,
+            query: str | None = None, offset: int | None = 0) -> dict:
     """Follow an atom's pointer. Returns the raw snapshot text + live `source_url` so the host
     asserts from the source, not a description. An unknown atom returns an error dict.
     `body_state` is the last check before a stub could be quoted as the whole article.
 
     `kb` must be the value the hit card carried: an atom id is scoped to its store.
 
-    `as_kb` renames the store in the returned dict and nowhere else — see `_label_as`."""
+    `as_kb` renames the store in the returned dict and nowhere else — see `_label_as`.
+
+    On your own store, an id that is no atom may be a website where an Oracle writes, or a page on
+    it, read now (`site_links.open_link`); `query` picks that site's posts by address.
+
+    A text longer than one part (`answer_size.TEXT_PART`) comes in parts from `offset`, each
+    answer saying which part it is first; None returns the whole text (`local._in_parts`)."""
     try:
         store = open_store(kb, as_kb)
         try:
-            return store.open_atom(atom_id)
+            return store.open_atom(atom_id, query=query, offset=offset)
         finally:
             store.close()
     except peers.PeerUnavailable as e:
@@ -159,11 +210,14 @@ def kb_aggregate(scope: dict | None = None, kb: str | None = None,
     """A pure-SQL state-of-play skeleton for a dossier: counts by kind/source, trust coverage,
     author distribution, and recent atom descriptions. The host drafts from this, then `open()`s
     pivotal atoms to ground each claim in raw text. `scope` filters like search:
-    {tags, what_kind, source_type, who_id, date_from, date_to} (same date-bound semantics).
+    {tags, what_kind, source_type, who, who_id, date_from, date_to, entry_mode} (same date-bound
+    semantics). Every atom counts when `entry_mode` is absent, an older library's topic finds
+    included: this is what the library holds, and what `share` says it would upload.
     There is deliberately no topic list: `source_tags` are captured labels, not a taxonomy.
 
-    No handle resolution here: pass `who_id=` from `search(who=...)`'s `insights.resolved_who`.
-    `kb` picks the store (omitted or "me" is your own); `as_kb` relabels it (see `_label_as`).
+    `who` resolves with search's resolver (`who.author_ids`) and the answer carries
+    `resolved_who` and search's who notices. `kb` picks the store (omitted or "me" is your own);
+    `as_kb` relabels it (see `_label_as`).
 
     `sample` > 0 adds `corpus_sample` (see `corpus_census.py`): a breadth-first spread of that
     many descriptions for the host to name subjects from. Off by default; it is the one expensive
@@ -180,31 +234,3 @@ def kb_aggregate(scope: dict | None = None, kb: str | None = None,
     except peers.PeerUnavailable as e:
         return {"scope": scope, "kb": kb, "total": 0,
                 "notices": [notices.kb_unknown(kb, e, _known_peers())]}
-
-
-def kb_feed(since: str | None = None, since_id: str | None = None, limit: int = 50,
-            entry_mode: str | list[str] | None = None,
-            date_from: str | None = None, date_to: str | None = None,
-            kb: str | None = None, as_kb: str | None = None) -> dict:
-    """The newest arrivals in a knowledge base, cursor-paged ("what's new since I last looked").
-
-    The clock is `COALESCE(promoted_at, first_seen)`, surfaced as `seen_at`, so a promoted frontier
-    atom is new on the day of promotion. `entry_mode` defaults to `HUMAN_ATTESTED`. `since` means
-    "entered this knowledge base"; `date_from`/`date_to` mean "published", as in search.
-
-    No cursor → the newest `limit` items and `more: False`. With a cursor (`since` = a `seen_at`,
-    `since_id` = its atom_id tiebreak, required because ingests share seconds) → everything
-    strictly after it. The body is always ascending, `next` is the next call's params, and an
-    empty page echoes the cursor back."""
-    date_bound(date_from, end=False)
-    date_bound(date_to, end=True)
-    try:
-        store = open_local(kb, as_kb)
-    except peers.PeerUnavailable as e:
-        return {"kb": kb, "items": [], "next": None, "more": False,
-                "notices": [notices.kb_unknown(kb, e, _known_peers())]}
-    try:
-        return store.feed(since=since, since_id=since_id, limit=limit, entry_mode=entry_mode,
-                          date_from=date_from, date_to=date_to)
-    finally:
-        store.close()

@@ -1,7 +1,7 @@
 {
   "name": "opyt",
   "version": "0.1.0",
-  "description": "A knowledge base that grows from your attention across the platforms you already use, served to your AI client over MCP.",
+  "description": "Connect X, Substack, GitHub, blogs and arXiv/OpenAlex. Opyt reads your bookmarks, follows and subscriptions, pulls everything those people have published, and keeps pulling as they post, all searchable from your AI client.",
   "author": { "name": "David Maimon" },
   "keywords": ["mcp", "knowledge-base", "rag"]
 }

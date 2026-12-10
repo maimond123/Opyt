@@ -87,11 +87,16 @@ def test_confirm_refuses_a_bad_window_before_writing_anything(conn):
     assert not roster.on_roster(conn, a)
 
 
-def test_a_venue_confirmed_without_topics_is_confirmed_and_says_it_needs_them(conn):
+def test_a_venue_confirmed_without_topics_is_confirmed_and_says_it_needs_them(conn,
+                                                                            monkeypatch):
+    from pipeline.platforms.papers import openalex
+    monkeypatch.setattr(openalex.OpenAlexClient, "topic_counts",
+                        lambda self, oid: [{"id": "T1", "name": "Catalysis", "count": 9}])
     schema.upsert_entity(conn, "openalex:S7", name="ChemRxiv")
     out = admit.confirm_picks(conn, canonical_ids=["openalex:S7"], add_handles=None)
     entry = out["confirmed"][0]
-    assert entry["needs_topics"] is True and "add_oracle('openalex:S7')" in entry["note"]
+    assert entry["needs_topics"] is True and entry["scholar_topics"]["topics"][0]["id"] == "T1"
+    assert "oracle(action='ingest', canonical_ids=['openalex:S7'])" in entry["note"]
     assert roster.on_roster(conn, "openalex:S7")
     assert asks.ask_for(conn, "openalex:S7").scholar_from is None
 
@@ -256,17 +261,65 @@ def test_it_gives_up_waiting_and_still_answers(conn, monkeypatch):
     assert out["picks"][0]["newest_posts"] is False
 
 
-def test_it_does_not_wait_when_nothing_can_move(conn, monkeypatch):
-    """Everything in, or only stuck picks: there is no news to wait for."""
+def test_it_does_not_wait_when_nothing_can_move(conn, monkeypatch, _quiet):
+    """Everything in, or only stuck picks: there is no news to wait for, and nothing to ask."""
     monkeypatch.setattr(progress, "PROGRESS_WAIT_SECONDS", 30.0)
     a = _person(conn, 1, "Andrej", "andrej")
     admit.confirm_picks(conn, canonical_ids=[a], add_handles=None)
-    loop_state.set_state("x:UserOriginalsTimeline", "paused", cause="x_session")
+    _quiet.clear()
+    loop_state.set_state("x:UserOriginalsTimeline", "paused", cause="model:github.com")
 
     began = time.time()
     out = progress.progress(conn)
     assert time.time() - began < 2.0
-    assert out["picks"][0]["stuck"]["step"] == "onboard(source='x')"
+    assert out["picks"][0]["stuck"]["cause"] == "model:github.com"
+    assert _quiet == []
+
+
+def _stuck_on_x(conn, monkeypatch, cause):
+    """Andrej owes his newest posts, and X's loop paused on `cause` a minute ago."""
+    monkeypatch.setattr(progress, "PROGRESS_WAIT_SECONDS", 30.0)
+    monkeypatch.setattr(progress, "_PROGRESS_POLL_SECONDS", 0.01)
+    a = _person(conn, 1, "Andrej", "andrej")
+    admit.confirm_picks(conn, canonical_ids=[a], add_handles=None)
+    loop_state.set_state("x:UserOriginalsTimeline", "paused", cause=cause,
+                         now=time.time() - 60)
+
+
+def _x_answers(*states, after=0.15):
+    """X's loop, woken: it runs a unit, then settles in each of `states` in turn."""
+    def run():
+        for state, cause in states:
+            loop_state.set_state("x:UserOriginalsTimeline", state, cause=cause)
+    threading.Timer(after, run).start()
+
+
+@pytest.mark.parametrize("cause", ["refused:x:locked", "x_session"])
+def test_an_account_unlocked_or_reconnected_reads_as_moving_in_the_same_reply(
+        conn, monkeypatch, _quiet, cause):
+    """The user unlocks X, or reconnects it, and asks: nothing but asking X can show it, so
+    progress has X asked now and answers with what X said, not the stuck it read before."""
+    _stuck_on_x(conn, monkeypatch, cause)
+    _quiet.clear()
+    _x_answers(("running", None))
+
+    began = time.time()
+    out = progress.progress(conn)
+    assert _quiet == ["scrapers"]
+    assert time.time() - began < 5.0
+    assert "stuck" not in out["picks"][0]
+
+
+def test_an_account_still_locked_answers_as_soon_as_x_has_said_so(conn, monkeypatch, _quiet):
+    """Still locked: the reply waits only for X's answer, then says stuck, with the step."""
+    _stuck_on_x(conn, monkeypatch, "refused:x:locked")
+    _x_answers(("running", None), ("paused", "refused:x:locked"))
+
+    began = time.time()
+    out = progress.progress(conn)
+    assert time.time() - began < 5.0
+    assert out["picks"][0]["stuck"] == {"cause": "x:locked",
+                                        "step": "unlock the account at x.com"}
 
 
 def test_the_wait_is_well_inside_the_measured_client_wall():
@@ -381,7 +434,7 @@ def test_found_sources_are_said_once(conn):
     assert first["also"] == ["tool.example"]
     assert first["message"] == (
         "Also pulling alex.substack.com (in 41 of their posts · links back to their X). "
-        "Also: tool.example.")
+        "Alex also has tool.example. Pull it?")
 
     assert "other_sources" not in progress.progress(conn)["picks"][0]
 
@@ -389,7 +442,7 @@ def test_found_sources_are_said_once(conn):
 def test_other_sources_shows_at_most_two_reasons_and_no_mechanics():
     items = [{"review_id": 1, "source_url": "https://a.dev/", "status": "added",
               "kind": "source", "reasons": ["one", "two", "three"]}]
-    out = progress.other_sources(items, set())
+    out = progress.other_sources(items, set(), set(), "Ann")
     assert out["added"] == [{"source": "a.dev", "reasons": ["one", "two"]}]
     assert out["message"] == "Also pulling a.dev (one · two)."
-    assert progress.other_sources([], set()) is None
+    assert progress.other_sources([], set(), set(), "Ann") is None

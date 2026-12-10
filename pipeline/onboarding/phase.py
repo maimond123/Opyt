@@ -8,6 +8,7 @@ question was put and answered "not yet"; `skip_sources` is its only writer.
 """
 from __future__ import annotations
 
+import time
 from enum import Enum
 
 from opyt_core.paths import opyt_path
@@ -15,7 +16,6 @@ from pipeline.curation import collectors
 from pipeline.kb import schema
 from pipeline.onboarding import roots
 from pipeline.platforms import connections
-from pipeline.topics import store as topics_store
 
 
 def decide(*, connected: bool, skipped: bool, pending: list[str]) -> str:
@@ -57,16 +57,22 @@ def next_step(phase: str, source: str | None) -> Step:
 
 SOURCES_SKIPPED_MARKER = "onboard_sources_skipped"
 
+# How long one `onboard` call waits for a first read under way before it answers. Kept under the
+# client's ~60 s call wall, like `progress.PROGRESS_WAIT_SECONDS`, and counted from the start of
+# the call, which may already have waited for a sign-in.
+WAIT_S = 40.0
+_WAIT_POLL_S = 1.0
+
 
 # What `_store_sources` reports when the store cannot be read. Every value False, so a broken
 # read sends the user to the sources phase, which re-checks — never to `done`, which would skip
 # a real step.
-_NO_STORE_SOURCES = {"oracles": False, "topics": False, "candidates": False}
+_NO_STORE_SOURCES = {"oracles": False, "candidates": False}
 
 
 def derive() -> dict:
     """The whole onboarding picture: what this home can read from, and whether each connected
-    platform's collectors have produced candidates yet."""
+    platform's collectors have finished their first read."""
     # Scans only profiles OPYT created; see `connections._connected_substack` for why it is not
     # the collector's reader.
     logins = {"x": _safe(connections._connected_x, False),
@@ -78,16 +84,31 @@ def derive() -> dict:
     # Only auto-discovery platforms have collectors, so only they can gate `done` on curation.
     applicable = bool(live)
     connected = applicable or any(store.values())
-    # Live platforms whose collectors have never read.
-    pending = _safe(lambda: collectors.curation_pending(set(live)), [])
+    # Live platforms still on their first read, and those given up on.
+    cur = _safe(lambda: collectors.curation(set(live)), collectors.Curation([], {}))
 
     out = {
         "sources": {**logins, **store,
                     "skipped": skipped, "ok": connected},
-        "curation": {"applicable": applicable, "pending": pending},
+        # Slow: every platform still on its first read has run past `collectors.SLOW_AFTER`.
+        "curation": {"applicable": applicable, "pending": cur.pending, "stopped": cur.stopped,
+                     "slow": bool(cur.pending) and set(cur.pending) <= set(cur.slow),
+                     "unread": cur.unread},
     }
-    out["phase"] = decide(connected=connected, skipped=skipped, pending=pending)
+    out["phase"] = decide(connected=connected, skipped=skipped, pending=cur.pending)
     return out
+
+
+def wait_for_curation(state: dict, deadline: float) -> dict:
+    """Re-derive until no connected platform is still on its first read, the read turns slow
+    (`curation.slow`: the answer then says to carry on, so waiting holds the user for nothing), or
+    `deadline` (a `time.monotonic` reading) passes; the last state. A poll of the store: the
+    worker is another process."""
+    while (state["phase"] == "curation" and not state["curation"]["slow"]
+           and time.monotonic() < deadline):
+        time.sleep(_WAIT_POLL_S)
+        state = derive()
+    return state
 
 
 def _safe(fn, default):
@@ -100,16 +121,14 @@ def _safe(fn, default):
 
 
 def _store_sources() -> dict:
-    """The three roots that leave a row rather than a session: people the user named, a topic they
-    follow, and candidates a collector already surfaced. Existence, not counts. A topic no longer
-    followed is not a source."""
+    """The two roots that leave a row rather than a session: people the user named, and
+    candidates a collector already surfaced. Existence, not counts."""
     conn = schema.connect()
     try:
         def any_row(sql: str, *args) -> bool:
             return conn.execute(sql, args).fetchone() is not None
         return {
             "oracles": any_row("SELECT 1 FROM oracles LIMIT 1"),
-            "topics": bool(topics_store.topics(conn)),
             "candidates": any_row("SELECT 1 FROM curation_signals LIMIT 1"),
         }
     finally:

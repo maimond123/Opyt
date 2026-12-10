@@ -11,7 +11,7 @@ test:
   • imports sit at the top of the file, and `pipeline/retrieval/__init__.py` stays empty.
 
 Other units import retrieval freely (it sits below them), so unlike frontier's contract there is no
-list of importers. Relative imports are resolved, as in tests/kb/test_frontier_import_contract.py,
+list of importers. Relative imports are resolved, as in tests/kb/test_look_import_contract.py,
 which this mirrors. Changing the table is changing the design: do it with the plan, not to make a
 red test green.
 """
@@ -39,9 +39,15 @@ ALLOWED: dict[str, set[str]] = {
     "pipeline/retrieval/engine.py": {R + "filters", R + "rank", R + "excerpt"},
     "pipeline/retrieval/notices.py": {R + "peers", R + "engine", _DERIVE, _SCHEMA},
     # ── the two knowledge bases ──
-    "pipeline/retrieval/local.py": {R + "engine", R + "filters", R + "who", R + "notices",
+    # It reads live what the store lacks: a paper, a page on an Oracle's site, an X post (the
+    # read a save makes, `ingest_x.read_post`, found by `link_router`'s reading of the link).
+    # It cuts every answer to fit one client's result (`answer_size`,
+    # docs/plans/2026-12-07-answers-fit-the-client.md).
+    "pipeline/retrieval/local.py": {"pipeline.answer_size",
+                                    R + "engine", R + "filters", R + "who", R + "notices",
                                     R + "cards", R + "corpus_census", R + "peers", _SCHEMA,
-                                    "pipeline.kb.paper_text"},
+                                    "pipeline.kb.paper_text", "pipeline.kb.site_links",
+                                    "pipeline.kb.ingest_x", "pipeline.kb.link_router"},
     "pipeline/retrieval/served.py": {R + "peers", "opyt_core.service_http"},
     # ── the four reads ──
     "pipeline/retrieval/reads.py": {R + "local", R + "served", R + "peers", R + "notices",

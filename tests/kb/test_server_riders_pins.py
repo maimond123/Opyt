@@ -1,7 +1,7 @@
 """Riders, pinned through the real server: one MCP client session against the built FastMCP.
 
 A rider is a notice one unit produces that rides on another unit's answer (completion, new
-material, routing, staleness, what arrived, the
+material, routing, staleness, the
 share-back offer, the offer, and the thin-coverage offer). Testing those helpers directly, or
 registering the tools on a fake MCP, bypasses the path a host actually sees, so a move of the
 attachment would pass while changing the wire. These pin what the host receives instead: the answer as `tools/call` returns it, its key
@@ -16,9 +16,6 @@ from __future__ import annotations
 import pytest
 
 from mcp_server import instructions, offers
-from mcp_server.rider_rules import ONCE_PER_CONVERSATION
-from pipeline.arrivals import notice as arrivals
-from pipeline import model_routing
 from pipeline.curation import still_scoring
 from pipeline.kb import schema
 from pipeline.kb.ingest_common import store_atom
@@ -34,7 +31,6 @@ from pipeline.oracles import told
 STALE = {"needs_attention": True, "tracked_pairs": 1, "oracles": []}
 LANDED = {"milestones": [{"name": "Andrej", "milestone": "newest_posts"}], "message": "landed"}
 MATERIAL = {"in_your_library": [{"material": "X bookmarks", "items": 3}], "host_note": "lead"}
-ARRIVED = {"arrived": 2, "call": "latest()", "message": "2 new items arrived"}
 OFFER = {"say": "s", "if_yes": "y", "host_note": "h"}
 
 
@@ -99,18 +95,15 @@ def test_search_notices_keep_their_order_on_the_users_own_store(mcp, monkeypatch
     _corpus()
     monkeypatch.setattr(freshness, "status_summary", lambda conn: STALE)
     monkeypatch.setattr(told, "completion_notice", on_calls(LANDED, 3))
-    monkeypatch.setattr(arrivals, "notice", on_calls(ARRIVED, 3))
 
     mcp.call("search", query="framework", k=1)
     mcp.call("search", query="framework", k=1)
     out = mcp.call("search", query="framework")
 
     assert _codes(out) == ["oracles_stale", "pull_finished", "thin_coverage"]
-    assert list(out) == ["hits", "notices", "insights", "trace", "frontier_atoms", "latest",
-                         "readable"]
+    assert list(out) == ["hits", "notices", "insights", "trace", "readable"]
     assert out["notices"][0]["freshness"] == STALE
     assert out["notices"][1] == {"code": "pull_finished", **LANDED}
-    assert out["latest"] == {**ARRIVED, "host_note": ONCE_PER_CONVERSATION}
     assert out["readable"] == page_words.READABLE
     assert "session" not in out["trace"]
 
@@ -139,24 +132,14 @@ def test_completion_rides_every_search_and_is_taken_once_per_call(mcp, monkeypat
     assert produce.calls == [1, 2]
 
 
-def test_the_latest_notice_rides_every_search_it_has_something_for(
-        mcp, monkeypatch):
-    """No latch. The host keeps "once per conversation", told so by
-    the `host_note`; quiet looks contribute nothing."""
+def test_a_search_with_no_query_rides_like_any_own_search(mcp, monkeypatch):
+    """What is new (a date range, no query) is an own-store search: it carries the same riders,
+    the offer last, and no thin-coverage offer, since a date range narrows on purpose."""
     _corpus()
-    monkeypatch.setattr(arrivals, "notice", on_calls(ARRIVED, 2, 3))
-    answers = [mcp.call("search", query="framework") for _ in range(3)]
-    assert ["latest" in a for a in answers] == [False, True, True]
-    assert answers[1]["latest"]["host_note"] == ONCE_PER_CONVERSATION
-
-
-def test_the_latest_notice_does_not_keep_the_offer_off_an_answer(mcp, monkeypatch):
-    """It rides nearly every own search, so if it counted as an ask no search would offer."""
-    _corpus()
-    monkeypatch.setattr(arrivals, "notice", on_calls(ARRIVED))
     monkeypatch.setattr(offers, "offer", on_calls(OFFER))
-    out = mcp.call("search", query="framework", k=2)
-    assert "latest" in out and list(out)[-1] == "offer"
+    out = mcp.call("search", date_from="2024-01-01", k=2)
+    assert [h["atom_id"] for h in out["hits"]] and list(out)[-1] == "offer"
+    assert "thin_coverage" not in _codes(out) and "latest" not in out
 
 
 def test_the_thin_offer_rides_every_thin_search_worded_once_per_conversation(mcp):
@@ -195,12 +178,12 @@ def test_the_server_keeps_no_memory_of_the_conversation(mcp):
     assert "session" not in answers[-1]["trace"]
 
 
-# ── aggregate ───────────────────────────────────────────────────────────────────
+# ── counting search ───────────────────────────────────────────────────────────────
 
-def test_aggregate_of_the_own_store_carries_the_offer_last(mcp, monkeypatch):
+def test_a_count_of_the_own_store_carries_the_offer_last(mcp, monkeypatch):
     _corpus()
     monkeypatch.setattr(offers, "offer", on_calls(OFFER))
-    out = mcp.call("aggregate")
+    out = mcp.call("search", count=True)
     assert list(out)[-1] == "offer" and out["offer"] == OFFER
 
 
@@ -210,24 +193,24 @@ def test_an_answer_that_already_asks_carries_no_offer_and_asks_for_none(
     _corpus()
     monkeypatch.setattr(told, "completion_notice", on_calls(LANDED, 1))
     monkeypatch.setattr(offers, "offer", on_calls(OFFER))
-    out = mcp.call("aggregate")
+    out = mcp.call("search", count=True)
     assert "offer" not in out and offers.offer.calls == []
     assert out["notices"][-1] == {"code": "pull_finished", **LANDED}
 
 
-def test_aggregate_of_an_empty_store_offers_nothing(mcp, monkeypatch):
+def test_a_count_of_an_empty_store_offers_nothing(mcp, monkeypatch):
     monkeypatch.setattr(offers, "offer", on_calls(OFFER))
-    assert "offer" not in mcp.call("aggregate") and offers.offer.calls == []
+    assert "offer" not in mcp.call("search", count=True) and offers.offer.calls == []
 
 
-def test_aggregate_of_another_knowledge_base_offers_nothing_but_still_carries_completion(
+def test_a_count_of_another_knowledge_base_offers_nothing_but_still_carries_completion(
         mcp, monkeypatch):
-    """A foreign aggregate gets counts and nothing else; completion is about the reader's own
+    """A foreign count gets counts and nothing else; completion is about the reader's own
     pulls and rides any call, because OPYT cannot push."""
     _corpus()
     monkeypatch.setattr(told, "completion_notice", on_calls(LANDED, 1))
     monkeypatch.setattr(offers, "offer", on_calls(OFFER))
-    out = mcp.call("aggregate", kb="nobody")
+    out = mcp.call("search", count=True, kb="nobody")
     assert "offer" not in out
     assert out["notices"][-1]["code"] == "pull_finished"
 
@@ -268,8 +251,6 @@ def screen_world(monkeypatch):
                         lambda conn, **kw: {"groups": []})
     monkeypatch.setattr(connections, "_connected_x", lambda: False)
     monkeypatch.setattr(freshness, "status_summary", lambda conn: {"tracked_pairs": 0})
-    monkeypatch.setattr(model_routing, "preflight", lambda fetch: {
-        "dead": [("m/dead", "deny-listed")], "fragile": [("m/thin", "one org", "acme")]})
     monkeypatch.setattr(still_scoring, "still_scoring_notice", lambda: {"pending": ["x"]})
     monkeypatch.setattr(told, "completion_notice", on_calls(LANDED, 1))
     monkeypatch.setattr(new_material, "new_material_notice", on_calls(MATERIAL, 1))
@@ -278,17 +259,9 @@ def screen_world(monkeypatch):
 def test_the_screen_carries_its_riders_in_order_with_no_action_given(mcp, screen_world):
     """`oracle()` defaults to `screen`; a rider decision must see that default."""
     out = mcp.call("oracle")
-    assert list(out) == ["groups", "lookback_options", "oracle_freshness", "model_routing",
+    assert list(out) == ["groups", "lookback_options", "oracle_freshness",
                          "still_scoring", "pull_finished", "new_material"]
-    assert out["model_routing"] == {
-        "dead": ["m/dead (deny-listed) — NO provider survives the deny-list"],
-        "fragile": ["m/thin (one org) — only acme; one withdrawal from dead"]}
     assert out["pull_finished"] == LANDED and out["new_material"] == MATERIAL
-
-
-def test_routing_is_absent_when_nothing_is_dead_or_fragile(mcp, screen_world, monkeypatch):
-    monkeypatch.setattr(model_routing, "preflight", lambda fetch: {"dead": [], "fragile": []})
-    assert "model_routing" not in mcp.call("oracle")
 
 
 def test_another_oracle_action_consumes_no_notice(mcp, screen_world):
@@ -323,16 +296,6 @@ def test_an_onboard_answer_that_is_not_the_handoff_consumes_nothing(mcp, monkeyp
     monkeypatch.setattr(told, "completion_notice", produce)
     out = mcp.call("onboard", source="nowhere")
     assert out["status"] == "error" and "pull_finished" not in out
-    assert produce.calls == []
-
-
-# ── topics ──────────────────────────────────────────────────────────────────────
-
-def test_a_watch_answer_carries_no_rider_and_consumes_none(mcp, monkeypatch):
-    """Setting up a topic is mid-decision: nothing rides it (R2)."""
-    produce = on_calls(dict(ARRIVED), 1)
-    monkeypatch.setattr(arrivals, "notice", produce)
-    assert mcp.call("watch", action="list")["topics"] == []
     assert produce.calls == []
 
 
@@ -374,8 +337,3 @@ def test_the_keys_question_rides_the_first_confirmation_and_no_other(mcp, picked
     assert first["optional_keys"]["answers"] == ["github"]
     assert "The person you just picked shares code on GitHub." in first["optional_keys"]["message"]
     assert "optional_keys" not in again
-
-
-def test_the_keys_question_rides_add_oracle_too(mcp, picked):
-    out = mcp.call("add_oracle", reference=picked[1], confirm=True)
-    assert out["optional_keys"]["answers"] == ["openalex"]

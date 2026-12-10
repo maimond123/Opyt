@@ -9,7 +9,7 @@ from pipeline.platforms.x import conversation as x_conversation
 from pipeline.worker.quota_loop.retries import UNSAVED
 from pipeline.worker.quota_loop.source import YOURS, Outcome, Unit
 
-from pipeline.oracles.sources.inputs import image_cache, save_images
+from pipeline.oracles.sources.inputs import image_cache
 from pipeline.oracles.sources.references import capture
 from pipeline.oracles.sources.references import state
 from pipeline.worker.quota_loop.source import Source
@@ -91,7 +91,6 @@ class XPosts(Source):
                 status, target = ingest_x.referenced_x_atom(conn, norm, md, seen=seen, store=held, isolate=False)
                 if status in ("saved", "present"):
                     targets[tid] = target
-        save_images(cache)
         with write_tx(conn, site="references.x_posts"):
             capture.write(conn, ctx, held,
                           lambda aid: [l for l in links if aid == f"x:{l.target}"])

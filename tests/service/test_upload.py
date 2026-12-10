@@ -129,7 +129,7 @@ def test_the_served_file_is_byte_identical_after_a_session_of_reads(svc):
     for h in hits:
         svc.client.post(f"/v1/kb/{svc.owner}/open", json={"atom_id": h["atom_id"]},
                         headers=svc.reader_hdr)
-    svc.client.post(f"/v1/kb/{svc.owner}/aggregate", json={}, headers=svc.reader_hdr)
+    svc.client.post(f"/v1/kb/{svc.owner}/search", json={"count": True}, headers=svc.reader_hdr)
     svc.client.post(f"/v1/kb/{svc.owner}/search", json={"query": "crypto proof"},
                     headers=svc.reader_hdr)
 

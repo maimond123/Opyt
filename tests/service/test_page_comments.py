@@ -12,7 +12,8 @@ import time
 import pytest
 
 from service import db
-from service.pages import comments, make, store
+from pages import comments, make, store
+from service.pages import store as box_pages
 
 POST = {"atom_id": "x:1", "source_type": "x", "source_url": "https://x.com/alice/status/1",
         "raw": "---\nauthor: alice\n---\nrollups are cheap now", "payload": {}}
@@ -21,7 +22,7 @@ ON_A_PASSAGE = {"name": "  Maya   R. ", "body": " Is that still true? ", "item":
 
 
 def page(svc) -> str:
-    return make.create(svc.owner, [POST], "Rollups", None, None, time.time())["path"]
+    return make.create(db.connect(), svc.owner, [POST], "Rollups", None, None, time.time(), fetch_pdfs=True)["path"]
 
 
 def said(svc, path: str, **fields) -> dict:
@@ -124,8 +125,8 @@ def test_the_answer_is_item_0_and_only_a_page_with_an_answer_has_one():
 
 
 def test_a_passage_of_the_answer_is_commented_on_through_the_page(svc):
-    path = make.create(svc.owner, [POST], "Rollups", None, "Agents pay per call.",
-                       time.time())["path"]
+    path = make.create(db.connect(), svc.owner, [POST], "Rollups", None, "Agents pay per call.",
+                       time.time(), fetch_pdfs=True)["path"]
     said(svc, path, item=0, quote="pay per call")
     assert [(c["item"], c["quote"]) for c in listed(svc, path)] == [(0, "pay per call")]
 
@@ -172,14 +173,12 @@ def test_a_pages_comments_go_wherever_the_page_goes(svc):
     said(svc, down)
     svc.client.post(f"/v1/pages/{down.rsplit('/', 1)[-1]}/delete", headers=svc.owner_hdr, json={})
     assert kept() == 1
-    # expired, and asked for
-    old = make.create(svc.owner, [POST], "Old", None, None, now - store.LIFETIME - 60)
-    store.add_comment(old["id"], _there(1)[0], "hash")
-    assert kept() == 2 and svc.client.get(old["path"]).status_code == 404 and kept() == 1
-    # expired, and swept at night
-    older = make.create(svc.owner, [POST], "Older", None, None, now - store.LIFETIME - 60)
-    store.add_comment(older["id"], _there(2)[1], "hash")
-    assert store.purge(now) == 1 and kept() == 1
+    # a year old and never opened: nothing expires, at a read or at night
+    old = make.create(db.connect(), svc.owner, [POST], "Old", None, None, now - 365 * 24 * 3600, fetch_pdfs=True)
+    store.add_comment(db.connect(), old["id"], _there(1)[0], "hash")
+    assert kept() == 2 and svc.client.get(old["path"]).status_code == 200
+    assert len(listed(svc, old["path"])) == 1
+    assert box_pages.purge(now + 365 * 24 * 3600) == 0 and kept() == 2
     assert len(listed(svc, stays)) == 1
     # and when the library that made them is deleted
-    assert store.delete_all(svc.owner) == 1 and kept() == 0
+    assert store.delete_all(db.connect(), svc.owner) == 2 and kept() == 0

@@ -19,10 +19,10 @@ from urllib.parse import urlsplit
 from pipeline.curation import saved_items, saving, signals, substack_render, substack_walks
 from pipeline.ingestion.utils import SyncAuthError, log
 from pipeline.kb import derive
+from pipeline.kb.image_reads import splice_markdown_images
 from pipeline.kb.ingest_common import (BASIS_OBSERVED, BASIS_STATED, BODY_ABSENT,
                                       BODY_COMPLETE, BODY_PARTIAL, BODY_PENDING, body_fields,
                                       changed_hash, store_atom)
-from pipeline.kb.vision import enrich_markdown_images
 from pipeline.kb.writes import write_tx
 from pipeline.platforms import sessions
 from pipeline.platforms.substack import contracts as substack_contracts
@@ -100,11 +100,10 @@ def prepare(rec: dict, body: Body, authenticated: bool, seen: dict,
     paywalled = bool(substack_publication.is_paywalled(rec))
     preview_only = body.got and paywalled and not authenticated
     md = substack_render.saved_atom_markdown(rec, body.md if body.got else "")
-    # Describe inline images before hashing, so the `*Image:* …` text is inside the hashed +
-    # indexed text. No-op on the stub path (no body, no refs).
+    # Stored chart reads splice in before hashing, so a re-saved post hashes as it was stored.
+    # No-op on the stub path (no body, no refs).
     if body.got:
-        md, _ = enrich_markdown_images(md, img_cache, entry_mode="user-saved",
-                                       context=rec.get("title") or "")
+        md = splice_markdown_images(md, img_cache, entry_mode="user-saved")
     raw_hash = changed_hash(atom_id, md, seen)
     if raw_hash is None:
         return None
@@ -204,13 +203,12 @@ class SavedSubstackPosts:
     def fetch(self, conn, unit, ctx):
         if (PLATFORM, "saved") not in ctx.cache:
             ctx.cache[(PLATFORM, "saved")] = sessions.saved_source()
-        with saving.image_cache() as img_cache:
-            try:
-                return save_one(conn, ctx.cache[(PLATFORM, "saved")], unit.payload, img_cache,
-                                ctx.lease_lost)
-            except SyncAuthError as exc:
-                ctx.cache.pop((PLATFORM, "saved"), None)
-                raise substack_walks.not_signed_in(exc) from exc
+        try:
+            return save_one(conn, ctx.cache[(PLATFORM, "saved")], unit.payload,
+                            saving.image_cache(), ctx.lease_lost)
+        except SyncAuthError as exc:
+            ctx.cache.pop((PLATFORM, "saved"), None)
+            raise substack_walks.not_signed_in(exc) from exc
 
     def record(self, conn, unit, fetched):
         if fetched == "body_pending":

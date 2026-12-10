@@ -86,18 +86,7 @@ def test_github_atom_from_url_fetch_failure_returns_none(conn, monkeypatch):
     assert gh.github_atom_from_url(conn, "https://github.com/ghost/missing") is None
 
 
-# ── A rate limit is a refusal, not an empty archive ────────────────────────────────────
-# The distinction is the whole of these two tests. If `_gh_get` logged a 403 and returned None,
-# `_paginate` would break and `sync_github`'s summary would be byte-identical to "this person has no
-# repos"; the run would read as `ingested`, the cursor would advance, `covered_from` would widen to
-# a window the crawl never reached, and the TTL would be stamped. The gap would be permanent and
-# invisible. Anonymous core REST is 60 req/hr and a 189-repo account is ~191
-# calls, so this is the ordinary tokenless case, not an edge one.
-#
-# What a BLOCKED run must not do is claim coverage. What a run that spent its OWN ceiling must do
-# is claim exactly the coverage it verified — the bounded-sweep half of the same decision, tested
-# in tests/kb/test_refresh_incrementality.py.
-
+# ── A rate limit is a refusal, not a missing repo ─────────────────────────────────────
 
 def test_a_rate_limit_survives_the_fetch_helpers_catch_all(monkeypatch):
     """`_gh_get`'s `except Exception` must not erase the refusal it just raised.
@@ -121,7 +110,7 @@ def test_a_rate_limited_single_repo_fetch_degrades_instead_of_raising(monkeypatc
 
     `_fetch_repo` feeds `github_atom_from_url` and the X-footprint prefetch, and both already read
     None as "could not fetch". Letting it raise would surface a traceback through `hopper.save`'s
-    MCP boundary for a URL a user typed. Only the CRAWL, which stamps coverage, may not swallow."""
+    MCP boundary for a URL a user typed."""
     from pipeline.platforms.github import api as gh_ing
 
     class _Limited:

@@ -27,10 +27,11 @@ def _canon(conn, eid):
 # ── _url_sets: the per-platform self/attests split ─────────────────────────────────
 
 def test_url_sets_x_is_attests_substack_is_self():
+    home = {"carol.substack.com", "home:carol.substack.com"}     # a link to a home page
     s, a = resolve._url_sets("x:user:1", ["https://carol.substack.com"])
-    assert s == frozenset() and a == frozenset({"carol.substack.com"})
+    assert s == frozenset() and a == frozenset(home)
     s, a = resolve._url_sets("x:user:1", ["https://carol.substack.com"], "Carol_X")
-    assert s == frozenset({"x.com/carol_x"}) and a == frozenset({"carol.substack.com"})
+    assert s == frozenset({"x.com/carol_x"}) and a == frozenset(home)
     s, a = resolve._url_sets("substack:carol", ["https://carol.substack.com/"])
     assert s == frozenset({"carol.substack.com"}) and a == frozenset()
 
@@ -43,7 +44,8 @@ def test_url_sets_drops_empty_and_none_links():
 def test_url_sets_blog_is_self():
     # A blog entity's stored link IS its home (self) — the resolve.py _SELF_PLATFORMS fix.
     s, a = resolve._url_sets("blog:simonwillison.net", ["https://simonwillison.net"])
-    assert s == frozenset({"simonwillison.net"}) and a == frozenset()
+    assert s == frozenset({"simonwillison.net", "home:simonwillison.net"}) and a == frozenset()
+    assert resolve.own_urls("blog:simonwillison.net", []) == frozenset({"simonwillison.net"})
 
 
 # ── the core merge rule ────────────────────────────────────────────────────────────
@@ -197,17 +199,26 @@ def test_an_added_source_joins_the_oracle_it_was_added_to(conn):
     assert _canon(conn, "substack:carol") == _canon(conn, "x:user:1")
 
 
-def test_a_dismissed_or_pending_or_also_item_attests_nothing(conn):
+def test_a_dismissed_or_pending_item_attests_nothing(conn):
     _ent(conn, "x:user:1", [])
     _ent(conn, "substack:a", ["https://a.substack.com"])
     _ent(conn, "substack:b", ["https://b.substack.com"])
-    _ent(conn, "substack:c", ["https://c.substack.com"])
     _review_item(conn, "x:user:1", "https://a.substack.com", status="dismissed")
     _review_item(conn, "x:user:1", "https://b.substack.com", status="pending")
-    _review_item(conn, "x:user:1", "https://c.substack.com", kind="also")
     resolve.resolve_entities(conn)
-    assert {_canon(conn, e) for e in ("substack:a", "substack:b", "substack:c")} == {
-        "substack:a", "substack:b", "substack:c"}
+    assert _canon(conn, "x:user:1") == "x:user:1"
+    assert {_canon(conn, e) for e in ("substack:a", "substack:b")} == {"substack:a", "substack:b"}
+
+
+@pytest.mark.parametrize("kind", ["site", "also"])
+def test_a_website_saved_as_a_link_stays_its_oracles(conn, kind):
+    """Ruled 2026-12-05: a website of theirs saved as a link, writing (`site`) or project
+    (`also`), keeps its stored posts theirs, as it did while it was pulled."""
+    _ent(conn, "x:user:1", [])
+    _ent(conn, "blog:mdm.co", ["https://mdm.co"])
+    _review_item(conn, "x:user:1", "https://mdm.co", kind=kind)
+    resolve.resolve_entities(conn)
+    assert _canon(conn, "x:user:1") == _canon(conn, "blog:mdm.co")
 
 
 def test_an_x_profile_refresh_cannot_undo_an_added_source(conn):
@@ -244,10 +255,11 @@ def _github(conn, owner, links=None):
     _ent(conn, f"github:{owner}", links, name=owner)
 
 
-def test_a_github_account_added_for_an_oracle_joins_it_and_a_repo_they_linked_does_not(conn):
-    """Live shape: github.com/karpathy added for the Karpathy Oracle. A repo of someone else's
-    that his posts link (`author_referenced`) is not his, and nothing added it."""
-    schema.upsert_entity(conn, KARPATHY, identity_links=["https://karpathy.ai"],
+def test_a_github_account_added_for_an_oracle_never_joins_it(conn):
+    """Ruled 2026-12-05: a GitHub account is never part of an Oracle. github.com/karpathy, added
+    for the Karpathy Oracle before the ruling and linked from his X bio, stays its own cluster,
+    and so does a repo's owner his posts link."""
+    schema.upsert_entity(conn, KARPATHY, identity_links=["https://github.com/karpathy"],
                          profile={"handle": "karpathy"})
     _github(conn, "karpathy", ["https://github.com/karpathy"])
     _github(conn, "python")
@@ -255,7 +267,8 @@ def test_a_github_account_added_for_an_oracle_joins_it_and_a_repo_they_linked_do
                  "VALUES ('github:python/cpython', 'github', 'github:python', 'author_referenced')")
     _review_item(conn, KARPATHY, "https://github.com/karpathy")
     resolve.resolve_entities(conn)
-    assert _canon(conn, "github:karpathy") == _canon(conn, KARPATHY)
+    assert _canon(conn, KARPATHY) == KARPATHY
+    assert _canon(conn, "github:karpathy") == "github:karpathy"
     assert _canon(conn, "github:python") == "github:python"
 
 
@@ -272,18 +285,6 @@ def test_a_github_link_in_anyones_profile_merges_nothing(conn):
     assert {_canon(conn, e) for e in ("x:user:1", KARPATHY, "github:google",
                                       "github:karpathy")} == {
         "x:user:1", KARPATHY, "github:google", "github:karpathy"}
-
-
-def test_one_github_account_added_for_two_oracles_joins_the_first(conn):
-    """`layr-labs` added for two Oracles joins the one that added it first, and only that one."""
-    schema.upsert_entity(conn, "x:user:1", profile={"handle": "gajesh"})
-    schema.upsert_entity(conn, "x:user:2", profile={"handle": "sreeram"})
-    _github(conn, "layr-labs", ["https://github.com/layr-labs"])
-    _review_item(conn, "x:user:1", "https://github.com/layr-labs")
-    _review_item(conn, "x:user:2", "https://github.com/layr-labs")
-    resolve.resolve_entities(conn)
-    assert _canon(conn, "github:layr-labs") == _canon(conn, "x:user:1")
-    assert _canon(conn, "x:user:2") == "x:user:2"
 
 
 # ── a source added for several Oracles joins the first that added it ────────────────
@@ -343,17 +344,6 @@ def test_one_url_added_for_two_substack_oracles_merges_nothing(conn):
     _review_item(conn, "substack:bob", "https://team.dev")
     resolve.resolve_entities(conn)
     assert _canon(conn, "substack:ann") != _canon(conn, "substack:bob")
-
-
-def test_one_github_url_added_for_an_x_and_a_substack_oracle_joins_the_first(conn):
-    _x(conn, "x:user:1", "gajesh")
-    _ent(conn, "substack:bob", ["https://bob.substack.com"])
-    _github(conn, "layr-labs", ["https://github.com/layr-labs"])
-    _review_item(conn, "x:user:1", "https://github.com/layr-labs")
-    _review_item(conn, "substack:bob", "https://github.com/layr-labs")
-    resolve.resolve_entities(conn)
-    assert _canon(conn, "github:layr-labs") == _canon(conn, "x:user:1")
-    assert _canon(conn, "substack:bob") == "substack:bob"
 
 
 def test_two_oracles_naming_two_accounts_of_one_third_person_stay_apart(conn):
@@ -446,9 +436,9 @@ def test_one_person_confirmed_twice_still_gets_what_both_added(conn):
         "blog:ann.dev"}
 
 
-def test_the_first_adder_searches_and_refreshes_a_shared_source(conn):
-    """The blog joins Ann: her scoped search finds its post and Bob's does not, and it gets a
-    refresh pair, under Ann."""
+def test_the_first_adder_searches_a_shared_source_that_is_never_refreshed(conn):
+    """The blog joins Ann: her scoped search finds its post and Bob's does not. Neither was added
+    from it, so it gets no refresh pair: it is a link."""
     from pipeline.oracles import pairs, registry, roster
     from pipeline.retrieval.local import LocalKB
     from tests.kb.test_export import _add
@@ -465,7 +455,5 @@ def test_the_first_adder_searches_and_refreshes_a_shared_source(conn):
     def found(who):
         return [h["atom_id"] for h in kb.search("zebracorn", who=who)["hits"]]
     assert found("@ann") == ["blog:team.dev/p"] and found("@bob") == []
-    assert {(r.canonical_id, r.source_type, r.source_key) for r in registry.list_sources(conn)
-            if r.source_type == "blog" and "team.dev" in r.source_key} == {
-        (_canon(conn, "x:user:1"), "blog", "https://team.dev")}
+    assert not [r for r in registry.list_sources(conn) if r.source_type == "blog"]
 

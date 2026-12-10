@@ -3,7 +3,7 @@ pipeline/retrieval/corpus_census.py — a representative spread of the store, fo
 and the counts an offer cites (`mcp_server/offers.py`).
 
 Answers census questions ("what topics does my corpus cover?") that `search` cannot, since it
-needs a query. This is not a topic layer: it computes no grouping, invents no label and
+ranks by a query. This is not a topic layer: it computes no grouping, invents no label and
 writes nothing. The host names candidate subjects from the spread, then checks each one with
 `search` before reporting it.
 
@@ -14,10 +14,10 @@ bare description strings to keep the envelope under host tool-result caps.
 
 from __future__ import annotations
 
-from pipeline.retrieval.rank import fts_phrase
-
-# Ceiling on one call's spread; larger asks are clamped, not refused.
-SAMPLE_MAX = 500
+# Ceiling on one call's spread; larger asks are clamped, not refused. At about 120 characters a
+# description, 250 keep a count's answer within one client's limit (`answer_size.BUDGET`); 500
+# measured 61,000 characters.
+SAMPLE_MAX = 250
 
 # `ORDER BY rn` first is the round-robin. Within a round, prolific authors lead, so they survive
 # a budget cut; `who_id`/`atom_id` make the spread deterministic. Each author's atoms go newest-first.
@@ -76,13 +76,6 @@ def corpus_sample(conn, n: int, frag: str = "", params: tuple | list = ()) -> di
         "of_authors": of_authors,
         "host_note": HOST_NOTE,
     }
-
-
-def subject_count(conn, subject: str) -> int:
-    """How many atoms hold `subject` as an exact phrase. Counted, not ranked: a text sharing a word
-    with the subject is not about it (`rank.fts_phrase`)."""
-    return conn.execute("SELECT COUNT(*) FROM bodies_fts WHERE bodies_fts MATCH ?",
-                        (fts_phrase(subject),)).fetchone()[0]
 
 
 def saved_count(conn, who_ids: list[str]) -> int:

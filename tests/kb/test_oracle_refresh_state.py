@@ -41,7 +41,7 @@ def _member(conn, entity_id, *, profile=None, identity_links=None):
 
 # ── flat TTLs ───────────────────────────────────────────────────────────────────
 @pytest.mark.parametrize("stype,base", [("x", 72.0), ("substack", 168.0),
-                                        ("blog", 336.0), ("github", 336.0)])
+                                        ("blog", 336.0)])
 def test_ttl_boundary_per_type(stype, base):
     """Stale iff elapsed >= the pair's effective TTL — the whole staleness rule, one line.
     Effective = the type's flat base × this pair's stable jitter, so the boundary is asserted
@@ -132,7 +132,6 @@ def test_pair_from_member_per_platform(kb_home):
                                             identity_links=["https://foo.substack.com"])) \
             == ("substack", "https://foo.substack.com")
         assert pairs.pair_from_member(_member(conn, "blog:willcb.com")) == ("blog", "https://willcb.com")
-        assert pairs.pair_from_member(_member(conn, "github:willccbb")) == ("github", "willccbb")
     finally:
         conn.close()
 
@@ -144,8 +143,8 @@ def test_pair_from_member_refuses_unpullable_members(kb_home):
         assert pairs.pair_from_member(_member(conn, "x:user:9")) is None
         assert pairs.pair_from_member(_member(conn, "org:acme.com")) is None
         assert pairs.pair_from_member(_member(conn, "blog:unknown")) is None
-        # `github:{owner}/{name}` is an atom id, never a feed.
-        assert pairs.pair_from_member(_member(conn, "github:willccbb/vllm")) is None
+        # OPYT does not walk an Oracle's own repos.
+        assert pairs.pair_from_member(_member(conn, "github:willccbb")) is None
     finally:
         conn.close()
 
@@ -163,17 +162,10 @@ def test_substack_handle_id_reconstructs_a_publication_url(kb_home):
         conn.close()
 
 
-def test_github_owner_recovered_from_identity_links():
-    """A GitHub node that never folded into the canonical cluster."""
-    assert pairs.github_owners_from_links('["https://github.com/willccbb"]') == ["willccbb"]
-    assert pairs.github_owners_from_links('["https://github.com/o/repo"]') == []
-    assert pairs.github_owners_from_links(None) == []
-
-
 # ── seeding ─────────────────────────────────────────────────────────────────────
-def _make_oracle(conn, *, with_github_link=False):
-    links = ["https://willcb.com"] + (["https://github.com/willccbb"] if with_github_link else [])
-    schema.upsert_entity(conn, "x:user:1", name="Will", identity_links=links, profile={"handle": "willccbb"})
+def _make_oracle(conn):
+    schema.upsert_entity(conn, "x:user:1", name="Will", identity_links=["https://willcb.com"],
+                         profile={"handle": "willccbb"})
     schema.upsert_entity(conn, "blog:willcb.com", name="Will", identity_links=["https://willcb.com"])
     schema.set_canonical_ids(conn, {"x:user:1": "x:user:1", "blog:willcb.com": "x:user:1"})
     roster.upsert_oracle(conn, "x:user:1", name="Will")
@@ -183,21 +175,85 @@ def test_seed_registers_one_row_per_source_and_is_idempotent(kb_home):
     conn = schema.connect()
     registry.init_state_schema(conn)
     try:
-        _make_oracle(conn, with_github_link=True)
+        _make_oracle(conn)
         _seed_atom(conn, "x:1", source_type="x", who_id="x:user:1", when_ts="2026-07-20")
 
         first = pairs.seed_from_entities(conn)
         rows = registry.list_sources(conn)
-        assert first["pairs"] == 3
-        assert {(r.source_type, r.source_key) for r in rows} == {
-            ("x", "willccbb"), ("blog", "https://willcb.com"), ("github", "willccbb")}
+        assert first["pairs"] == 1
+        assert {(r.source_type, r.source_key) for r in rows} == {("x", "willccbb")}
         assert all(r.status == "trusted" for r in rows)
         # cursor comes from the corpus; seeding stamps no pull, so `last_pulled_at` stays NULL
-        assert next(r for r in rows if r.source_type == "x").cursor_ts == "2026-07-20"
-        assert next(r for r in rows if r.source_type == "x").last_pulled_at is None
+        assert rows[0].cursor_ts == "2026-07-20" and rows[0].last_pulled_at is None
 
         pairs.seed_from_entities(conn)
-        assert len(registry.list_sources(conn)) == 3        # re-running duplicates nothing
+        assert len(registry.list_sources(conn)) == 1        # re-running duplicates nothing
+    finally:
+        conn.close()
+
+
+def test_an_x_rooted_oracle_seeds_neither_its_sites_nor_its_github(kb_home):
+    """A site or GitHub account in the cluster of an Oracle added from X is a link, not a pull:
+    seeding would otherwise re-register a refresh row for it on every pass."""
+    conn = schema.connect()
+    registry.init_state_schema(conn)
+    try:
+        schema.upsert_entity(conn, "x:user:1", name="Will", profile={"handle": "willccbb"},
+                             identity_links=["https://willcb.com", "https://github.com/willccbb"])
+        schema.upsert_entity(conn, "blog:willcb.com", name="Will",
+                             identity_links=["https://willcb.com"])
+        schema.upsert_entity(conn, "github:willccbb", name="Will",
+                             identity_links=["https://github.com/willccbb"])
+        # The site sorts first, so it is the head, as Catalini's is: the root is still the X id.
+        schema.set_canonical_ids(conn, {e: "blog:willcb.com" for e in
+                                        ("x:user:1", "blog:willcb.com", "github:willccbb")})
+        roster.upsert_oracle(conn, "x:user:1", name="Will")
+
+        pairs.seed_from_entities(conn)
+
+        assert {(r.canonical_id, r.source_type, r.source_key)
+                for r in registry.list_sources(conn)} == {("blog:willcb.com", "x", "willccbb")}
+    finally:
+        conn.close()
+
+
+def test_a_site_rooted_oracle_still_seeds_its_site(kb_home):
+    """Stratechery's shape: added from its site, with an X account in the cluster. Another site of
+    theirs that becomes the head is still only a link."""
+    conn = schema.connect()
+    registry.init_state_schema(conn)
+    try:
+        schema.upsert_entity(conn, "blog:stratechery.com", name="Ben",
+                             identity_links=["https://stratechery.com"])
+        schema.upsert_entity(conn, "blog:allthings.com", name="Ben",
+                             identity_links=["https://allthings.com"])
+        schema.upsert_entity(conn, "x:user:2", name="Ben", profile={"handle": "benthompson"})
+        schema.set_canonical_ids(conn, {e: "blog:allthings.com" for e in
+                                        ("blog:stratechery.com", "blog:allthings.com", "x:user:2")})
+        roster.upsert_oracle(conn, "blog:stratechery.com", name="Ben")
+
+        pairs.seed_from_entities(conn)
+
+        assert {(r.source_type, r.source_key) for r in registry.list_sources(conn)} == {
+            ("blog", "https://stratechery.com"), ("x", "benthompson")}
+    finally:
+        conn.close()
+
+
+def test_seeding_retires_rows_it_no_longer_makes(kb_home):
+    """A store that never ran `links_not_walks.py`: a found site's refresh row and a GitHub row
+    from before 2026-12-05 go at the next seed; the root's and X's stay."""
+    conn = schema.connect()
+    registry.init_state_schema(conn)
+    try:
+        _make_oracle(conn)
+        for stype, key in (("blog", "https://willcb.com"), ("github", "willccbb"),
+                           ("x", "willccbb")):
+            registry.upsert_source(conn, registry.SourceRow("x:user:1", stype, key))
+        out = pairs.seed_from_entities(conn)
+        assert out["retired"] == 2
+        assert {(r.source_type, r.source_key) for r in registry.list_sources(conn)} == {
+            ("x", "willccbb")}
     finally:
         conn.close()
 

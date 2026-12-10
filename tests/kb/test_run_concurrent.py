@@ -2,8 +2,7 @@
 
 `run_concurrent` in isolation — every item consumed exactly once, the bounded submission window
 never balloons, and a producer or consumer that raises skips only its own item (the fail-safe
-contract), never aborting the run. Also asserts the image-cache save survives concurrent writers
-(the "dict changed size during iteration" crash the guard exists to prevent).
+contract), never aborting the run.
 """
 from __future__ import annotations
 
@@ -148,49 +147,3 @@ def test_submission_window_stays_bounded():
     # outstanding. The point stands — it's bounded by the WINDOW, not by len(items)=500.
     assert live["max"] <= 9
 
-
-def test_image_cache_save_survives_concurrent_writers(kb_home):
-    """A producer adding a new key via cache_put while save_image_cache dumps the dict must not raise
-    'dictionary changed size during iteration' — the exact crash the _CACHE_LOCK guards against."""
-    import time
-    from pipeline.image_cache import cache_put, save_image_cache
-
-    cache: dict = {}
-    stop = {"v": False}
-    errors: list = []
-
-    def writer():
-        i = 0
-        while not stop["v"]:
-            cache_put(cache, f"u{i}", "x" * 40)           # keep adding new keys → dict resizes
-            i += 1
-            time.sleep(0.0003)                            # throttle: dict stays small, saves stay fast
-
-    w = threading.Thread(target=writer)
-    w.start()
-    try:
-        for _ in range(40):
-            save_image_cache(kb_home, cache)              # snapshots under the lock, dumps outside it
-    except Exception as e:                                 # pragma: no cover - the bug would land here
-        errors.append(e)
-    finally:
-        stop["v"] = True
-        w.join()
-    assert not errors
-
-
-def test_independent_workers_merge_image_results_without_losing_keys(kb_home):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Barrier
-    from pipeline.image_cache import load_image_cache, save_image_cache
-    barrier = Barrier(4)
-
-    def finish(i):
-        local = load_image_cache(kb_home)
-        local[str(i)] = f"image {i}"
-        barrier.wait(timeout=5)
-        save_image_cache(kb_home, local)
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(finish, range(4)))
-    assert load_image_cache(kb_home) == {str(i): f"image {i}" for i in range(4)}

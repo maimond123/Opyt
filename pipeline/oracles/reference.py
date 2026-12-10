@@ -4,8 +4,8 @@ Oracle's root.
 
 A reference is what the user or the host typed: an X @handle, a Substack or blog URL, a canonical
 id, an academic identity URL. `classify_reference` says which; `unsupported_root` refuses the
-platforms OPYT cannot root a person on, network-free; `match_local_roster` finds a reference the
-store already knows.
+platforms OPYT cannot root a person on, and `one_page` a link to one page of a site, both
+network-free; `match_local_roster` finds a reference the store already knows.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ _CANONICAL_PREFIX = re.compile(
 
 def classify_reference(reference: str) -> str:
     """What kind of reference is this: 'canonical' (an existing per-cluster id → Mode C),
-    'url' (a Substack/blog/site home), or 'handle' (a bare X @handle)? Mirrors `identify.resolve_handle`'s
+    'url' (a Substack/blog/site home), or 'handle' (a bare X @handle)? Mirrors `identify.mint`'s
     URL test (http… or a substack.com string). Anything else is a handle the host resolved from a
     name — a bare blog domain (no scheme) reads as a handle, so blog refs must arrive as full URLs."""
     r = (reference or "").strip()
@@ -77,6 +77,9 @@ def unsupported_root(reference: str) -> str | None:
     minted as a personal blog. A venue is admitted by the site-URL fallthrough; `identify` tells it
     from a blog, keeping this function network-free."""
     r = (reference or "").strip()
+    if r.lower().startswith("github:"):
+        return ("a GitHub account cannot be an Oracle's root — add the person by their X @handle, "
+                "Substack, or blog")
     if not r.startswith("http"):
         return None
     if not canonical_identity(r):
@@ -86,7 +89,7 @@ def unsupported_root(reference: str) -> str | None:
     if scholar:
         prefix, _ = scholar
         if SCHOLAR_ROOTS[prefix]:
-            return None                     # rootable — `identify.resolve_handle` mints a scholar entity
+            return None                     # rootable — `identify.mint` mints a scholar entity
         # Refused with the shape that would work: any other registry would mint an Oracle with
         # nothing to pull.
         return (f"{prefix.rstrip('/')} has no author→works feed OPYT can pull — add them by their "
@@ -104,9 +107,40 @@ def unsupported_root(reference: str) -> str | None:
     return None
 
 
+# An OpenAlex author or venue URL carries its id in the path, which is the root, not a page. Both
+# letters, because both refusal messages name one of these as the shape that works.
+OPENALEX_ID_RE = re.compile(r"openalex\.org/([AS]\d+)\b", re.I)
+# A path of one plain word names a section of a site (`a16z.com/disclosures`, `/blog`,
+# `/writing`), and the blog walk reads under that path only. Any other path names one page.
+_SECTION = re.compile(r"[a-z]+", re.I)
+
+
+def one_page(reference: str) -> str | None:
+    """Why this link cannot be added, as one page of a site, or None.
+
+    Opyt files a website by its host (`blog:{host}`), so adding an article would follow the whole
+    site; the user is asked to say which they meant (David, 2026-12-06). A path is one page unless
+    it is a single plain word: `a16z.com/some-article` and `noah.substack.com/p/post` are pages,
+    `a16z.com/disclosures` is a section. A root, an academic or OpenAlex id URL, and a platform
+    whose accounts live on a path (`canonical_identity` keeps the path) are not pages."""
+    r = (reference or "").strip()
+    if classify_reference(r) != "url":
+        return None
+    url = r if r.startswith("http") else f"https://{r}"
+    if scholar_root(url) or OPENALEX_ID_RE.search(url) or "/" in canonical_identity(url):
+        return None
+    parts = [s for s in urlparse(url).path.split("/") if s]
+    if not parts or (len(parts) == 1 and _SECTION.fullmatch(parts[0])):
+        return None
+    site = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    return (f"that is a link to one page, and Opyt follows a website as a whole. To follow "
+            f"{site} from now on, pass its address (https://{site}); to keep just this page, save "
+            f"it with `hopper`")
+
+
 def url_entity_id(url: str) -> str:
     """A home URL → its per-platform entity id: `substack:{host}` for substack.com, else
-    `blog:{host}`. Same split as the `identify.resolve_handle` blog branch — one rule, two callers."""
+    `blog:{host}`. Same split as the `identify.mint` blog branch — one rule, two callers."""
     u = url if url.startswith("http") else f"https://{url}"
     return derive.substack_entity_id(None, u) if "substack.com" in u else derive.blog_entity_id(u)
 

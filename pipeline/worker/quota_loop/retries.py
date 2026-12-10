@@ -33,9 +33,13 @@ streak lives in memory, because it is about the present moment. On X every unit 
 GitHub, OpenAlex or a blog's registrable domain, blips and blocks both count, and a pause skips
 only that platform's units (1 h, 6 h, then daily) while everyone else's run on.
 
-What is not an item's failure is never charged to one: the window spent, the session dead, the
-model provider down, a lock on the store. Those are the quota's
-(`quota_wait`), and the loop waits on them.
+What is not an item's failure is never charged to one: the window spent, the session dead, a
+service's circuit breaker open, a lock on the store, a source refusing the whole account or
+network (`platforms.errors.Refused`: X's locked account, OpenAlex's spent daily allowance). Those
+are the quota's (`quota_wait`), and the loop waits on them. A refusal's pause carries the cause
+`refused:<source>:<reason>` until it clears (its `until`), or for `REFUSED_RECHECK_S` when time
+will not clear it; on the web it pauses only the refusing platform (`Outages.pause_until`), until
+then or until work is asked for (`Outages.lift_refused`): a key the user just stored is used at once.
 
 The web. An archive walk's document that would not save comes back `unsaved`
 (`oracles/sources/archive/run.py`), and a raise is a blip.
@@ -52,8 +56,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Iterable
 
+from pipeline import refusals
 from pipeline.circuit_breaker import CircuitOpenError
 from pipeline.ingestion.utils import SyncAuthError, log
+from pipeline.platforms.errors import Refused
 from pipeline.platforms.x.originals import XUserUnavailable
 from pipeline.kb.writes import is_lock_error, write_tx
 from pipeline.platforms.x.rate import X_RATE_WINDOW, XRateLimited
@@ -75,6 +81,7 @@ RESET_GRACE_S = 5.0             # after X's announced reset, before the first re
 PAUSED_RECHECK_S = 15 * 60.0    # a paused loop tries again on its next wake, or after this
 TRANSIENT_BACKOFF_S = (1.0, 2.0, 5.0, 15.0, 30.0)
 TRANSIENT = "transient"         # the cause of a wait on the transient ladder (`transient_wait`)
+REFUSED_RECHECK_S = 3600.0      # a refusal time will not clear (a locked account) is asked hourly
 
 @dataclass(frozen=True)
 class Wait:
@@ -114,13 +121,22 @@ def _model_wait(exc: CircuitOpenError, now: float, _transient: int) -> Wait:
     return Wait(now + max(float(exc.retry_after), 1.0), "paused", f"model:{exc.service}")
 
 
+def _refused_wait(exc: Refused, now: float, _transient: int) -> Wait | None:
+    m = refusals.meaning(exc)
+    if m is None or not m.whole_source:
+        return None
+    return Wait(m.until if m.until is not None else now + REFUSED_RECHECK_S, "paused", m.cause)
+
+
 # Ordered once: these failures belong to the quota, never the item.
 _WAIT_RULES = ((XRateLimited, _rate_wait), (SyncAuthError, _session_wait),
-               (CircuitOpenError, _model_wait))
+               (CircuitOpenError, _model_wait), (Refused, _refused_wait))
 
 
 def kind_of(exc: BaseException) -> str | None:
     """The item's failure kind, or None for exactly the failures `quota_wait` waits on."""
+    if isinstance(exc, Refused):
+        return BLIP if _refused_wait(exc, 0.0, 1) is None else None
     if any(isinstance(exc, cls) for cls, _ in _WAIT_RULES) or is_lock_error(exc):
         return None
     if isinstance(exc, sqlite3.OperationalError):
@@ -155,7 +171,7 @@ def quota_wait(exc: BaseException, now: float, transient: int = 1) -> Wait | Non
     """
     for cls, build in _WAIT_RULES:
         if isinstance(exc, cls):
-            return build(exc, now, transient)
+            return build(exc, now, transient)          # None for a refusal no rule names
     if is_lock_error(exc):
         return transient_wait(now, transient)
     return None
@@ -230,6 +246,7 @@ class Outages:
         self.streaks: dict[str, dict[tuple, Item]] = {}   # platform → items charged in a row
         self.until: dict[str, datetime] = {}              # platform → paused until
         self.pauses: dict[str, int] = {}                  # platform → pauses since it answered
+        self.refused: set[str] = set()                    # platforms paused on a refusal
 
     def paused(self, platform: str, now: datetime) -> bool:
         until = self.until.get(platform)
@@ -244,6 +261,7 @@ class Outages:
         self.streaks.pop(platform, None)
         self.until.pop(platform, None)
         self.pauses.pop(platform, None)
+        self.refused.discard(platform)
 
     def state(self, platform: str | None) -> OutageState:
         """Copy the platform's streak so planning cannot change the live tracker. It is in
@@ -269,6 +287,21 @@ class Outages:
         if not plan.pause or self.paused(platform, now):
             return None
         return self.pause(platform, now, jitter)
+
+    def pause_until(self, platform: str, until: datetime) -> None:
+        """Pause a platform until a refusal it gave clears, off the ladder: the refusal said
+        when. It ends early like any pause, when one of the platform's units answers, and when
+        work is asked for (`lift_refused`)."""
+        self.until[platform] = max(until, self.until.get(platform, until))
+        self.refused.add(platform)
+
+    def lift_refused(self) -> None:
+        """Let every platform paused on a refusal be asked again: work was asked for, and what
+        refused may have changed (a key stored for it). The next unit is the probe, and a refusal
+        that still holds pauses the platform again; a pause off the ladder is left as it is."""
+        for platform in self.refused:
+            self.until.pop(platform, None)
+        self.refused.clear()
 
     def pause(self, platform: str, now: datetime, jitter: float) -> datetime:
         """The next pause on the ladder; returns when it ends."""

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from pipeline.ingestion.sources.substack import _post_to_markdown
 from pipeline.ingestion.utils import log
-from .vision import enrich_markdown_images
+from .image_reads import load_image_cache, splice_markdown_images
 
 from pipeline.host_access import request as host_request
 
@@ -21,7 +21,7 @@ from functools import partial
 
 from . import derive, schema
 from .ingest_common import (store_atom, BASIS_STATED, BODY_COMPLETE,
-                            body_fields, promote_atom, changed_hash)
+                            body_fields, changed_hash)
 # A Substack post url on any host, so custom-domain Substacks (reached via Hopper's `kind_hint`)
 # match; the host boundary is `link_router.classify_link`'s job.
 _SUBSTACK_POST_RE = re.compile(r"^(https?://[^/]+)/p/([^/?#]+)", re.I)
@@ -78,12 +78,11 @@ def substack_atom_from_url(conn: sqlite3.Connection, url: str, *,
     The Oracle referenced this post, so who_id is the post's author. Accepts the canonical,
     reader-url and app-share forms. Returns the atom id whenever the atom exists after the call
     (an existing one is vouched for without re-rendering), else None; with `isolate`, never
-    raises. `img_cache` absent → loaded and saved here. `store` is the write (`store_atom`); a
+    raises. `img_cache` absent → loaded here. `store` is the write (`store_atom`); a
     caller that lands the atom with its own state later passes one that holds it.
     """
     from pipeline.ingestion.sources.substack import _post_to_markdown
     from pipeline.platforms.substack.publication import fetch_full_post, is_paywalled
-    from pipeline.image_cache import load_image_cache, save_image_cache
     from opyt_core.paths import opyt_home
 
     u = (url or "").strip()
@@ -105,8 +104,7 @@ def substack_atom_from_url(conn: sqlite3.Connection, url: str, *,
         atom_id = f"substack:{post_id}"
         if seen is None:
             seen = schema.load_hashes(conn, "substack")
-        if atom_id in seen:                           # policy B — present (any path) → vouch-only, no clobber
-            promote_atom(conn, atom_id, entry_mode)   # human-initiated presence hit → attestation
+        if atom_id in seen:                           # policy B — present (any path) → no clobber
             return atom_id
         if is_paywalled(full):                       # public-only v1 (never store a preview as full)
             return None
@@ -117,12 +115,8 @@ def substack_atom_from_url(conn: sqlite3.Connection, url: str, *,
         who_id = derive.substack_entity_id(None, base)   # the post's publication (subdomain)
         author = who_id.split(":", 1)[1]
         md = _post_to_markdown(full, author=f"@{author}", author_name=author)
-        own_cache = img_cache is None
-        cache = load_image_cache(opyt_home()) if own_cache else img_cache
-        md, _ = enrich_markdown_images(md, cache, entry_mode=entry_mode,
-                                       context=full.get("title") or "")
-        if own_cache:
-            save_image_cache(opyt_home(), cache)
+        cache = load_image_cache(opyt_home()) if img_cache is None else img_cache
+        md = splice_markdown_images(md, cache, entry_mode=entry_mode)
 
         raw_hash = changed_hash(atom_id, md, seen)
         if raw_hash is None:                           # (unreachable: not in seen) honor the seam
@@ -158,8 +152,8 @@ def substack_atom_from_url(conn: sqlite3.Connection, url: str, *,
 
 
 def build_footprint_post(job: dict, *, publication_url, handle, author_name, who_id,
-                         seen, img_cache, timer) -> dict:
-    """The paid stages, on a pool thread. Returns an outcome for the consumer to tally rather
+                         seen, img_cache) -> dict:
+    """The render stages, on a pool thread. Returns an outcome for the consumer to tally rather
     than counting anything itself. Never returns None — `run_concurrent` drops a None without
     calling the consumer, which would lose the outcome entirely."""
     atom_id, post, post_full, full = (job["atom_id"], job["post"],
@@ -167,11 +161,8 @@ def build_footprint_post(job: dict, *, publication_url, handle, author_name, who
     author = f"@{handle}" if handle else (author_name or "substack")
     md = _post_to_markdown(post_full, author=author, author_name=author_name or author)
 
-    # Chart-read inline images so charts become searchable text (injected as `*Image:* …` before
-    # hashing, so it's part of the indexed text).
-    with timer.stage("vlm"):            # per-post (one post fans out to several reads)
-        md, _ = enrich_markdown_images(md, img_cache, entry_mode="oracle-footprint",
-                                       context=post_full.get("title") or "")
+    # Stored chart reads splice in before hashing, so a re-pulled post hashes as it was stored.
+    md = splice_markdown_images(md, img_cache, entry_mode="oracle-footprint")
     # Reading `seen` from a pool thread is safe: a dict `.get` is atomic.
     raw_hash = changed_hash(atom_id, md, seen)
     if raw_hash is None:                 # unchanged — honor the seam

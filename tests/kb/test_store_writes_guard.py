@@ -14,7 +14,7 @@ import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PACKAGES = ("pipeline", "mcp_server", "opyt_core")
+PACKAGES = ("pipeline", "mcp_server", "opyt_core", "pages")
 
 OTHER_DATABASES = {
     "pipeline/kb/writes.py",                  # the one way to write the store

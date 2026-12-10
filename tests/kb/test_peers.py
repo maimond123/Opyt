@@ -358,18 +358,6 @@ def test_exporting_a_store_that_never_ingested_refuses(tmp_path, monkeypatch):
     assert not (tmp_path / "nothing.db.building").exists()
 
 
-def test_the_latest_notice_does_not_ride_a_foreign_result(two_kbs, monkeypatch):
-    """`latest` counts the reader's OWN arrivals. Riding it on a foreign search tells them their
-    library grew because they looked at somebody else's KB."""
-    from tests import mcp_session
-
-    search = mcp_session.session().tools()["search"]
-    monkeypatch.setattr("pipeline.arrivals.notice.notice",
-                        lambda conn, now: {"message": "3 new items arrived"})
-    assert "latest" in search("react")
-    assert "latest" not in search("rollup", kb="peer")
-
-
 # ── 4. no write back ────────────────────────────────────────────────────
 
 def test_a_foreign_session_writes_nothing_anywhere(two_kbs):

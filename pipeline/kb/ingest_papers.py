@@ -28,7 +28,7 @@ from pipeline.platforms.papers.arxiv import strip_arxiv_version
 from pipeline.platforms.papers import landing, lookup, pdf
 from pipeline.platforms.papers.registry import MAX_PAYLOAD_AUTHORS
 from .ingest_common import (BASIS_OBSERVED, BODY_PARTIAL, FETCH_ABSENT,
-                            FETCH_OK, FETCH_UNDETERMINED, body_fields, promote_atom,
+                            FETCH_OK, FETCH_UNDETERMINED, body_fields,
                             snapshot_hash, store_atom)
 
 # Key on the Paper dict where `paper_from_url` records whether the S2 metadata fetch answered or
@@ -226,8 +226,8 @@ _S2_VERDICTS = {lookup.FOUND: FETCH_OK, lookup.ABSENT: FETCH_ABSENT,
                 lookup.UNDETERMINED: FETCH_UNDETERMINED}
 
 
-def paper_from_url(url: str, *, enrich: bool = True, content_type: str | None = None,
-                   known: dict | None = None) -> dict | None:
+def paper_from_url(url: str, *, enrich: bool = True,
+                   content_type: str | None = None) -> dict | None:
     """Normalize an arXiv / DOI / .pdf / paper-page link → a Paper dict, or None if the URL is not
     a paper. `paperId` is a deterministic canonical id (arXiv > DOI > S2) so every link form of a
     paper dedups to one atom.
@@ -235,11 +235,10 @@ def paper_from_url(url: str, *, enrich: bool = True, content_type: str | None = 
     `enrich=True` best-effort fills metadata from Semantic Scholar, then arXiv, OpenAlex and Zenodo,
     then a report's own landing page, while the paper still has no body; failures degrade to the
     parsed Paper, never raise.
-    `content_type` passes through to `_parse_paper_url`. `known` is metadata the caller already
-    holds, in S2 field names; S2 still wins where it answers.
+    `content_type` passes through to `_parse_paper_url`.
 
-    Stamps `S2_VERDICT` after the merge (which would drop it), so `frontier/admit.py` can tell a
-    throttled attempt from a decided one."""
+    Stamps `S2_VERDICT` after the merge (which would drop it), so a caller can tell a throttled
+    attempt from a decided one (`link_cards`)."""
     parsed = _parse_paper_url(url, content_type=content_type)
     if parsed is None and enrich:
         # Ids that need a lookup to become a DOI (PubMed, PMC, a Zenodo record page); the user's
@@ -252,8 +251,6 @@ def paper_from_url(url: str, *, enrich: bool = True, content_type: str | None = 
         return None
     paper = {"paperId": parsed["paperId"], "externalIds": dict(parsed.get("externalIds") or {}),
              "url": parsed["url"], "openAccessPdf": parsed.get("openAccessPdf"), "authors": []}
-    if known:
-        paper.update({k: v for k, v in known.items() if v})   # empties never overwrite the parse
     verdict = FETCH_OK          # `enrich=False` means the caller never asked — not that it was blocked
     if enrich:
         rich, found = lookup.fetch_s2_paper(parsed.get("s2_lookup"))
@@ -294,7 +291,7 @@ def resolve_fulltext(paper: dict) -> str | None:
 
     Mutates the Paper: fills a missing title (and year, when no registry dated it) from the PDF,
     stamped with `_TITLE_SOURCE` / `_DATE_SOURCE`. This is the only place holding both."""
-    # Only when nothing better is known. S2, `known=` and every metadata fallback win.
+    # Only when nothing better is known. S2 and every metadata fallback win.
     found = pdf.fulltext(pdf.PdfSources(
         urls=tuple(pdf.fulltext_pdf_urls(paper)),
         need_title=not (paper.get("title") or "").strip(),
@@ -438,8 +435,6 @@ def atomize_paper(conn: sqlite3.Connection, paper: dict, *,
     # Policy B — skip an already-ingested (immutable) paper before the PDF fetch.
     already = (atom_id in seen) if seen is not None else bool(schema.stored_atom_id(conn, atom_id))
     if already:
-        # Not re-fetched, but the save is recorded (a no-op for the machine entry mode).
-        promote_atom(conn, atom_id, entry_mode)
         return None
     built = paper_atom(conn, paper, entry_mode=entry_mode, read_pdf=read_pdf)
     if built is None:
@@ -469,10 +464,10 @@ def paper_atom(conn: sqlite3.Connection, paper: dict, *, entry_mode: str,
 
     # No abstract and no PDF opening: skip, since Policy B would freeze an empty atom. Asks "is
     # there a body?" rather than why not, so an S2 404 can't write a false `absent/observed`
-    # claim. Retries are bounded by stage 3's attempt cap.
+    # claim.
     if not (paper.get("abstract") or "").strip():
         log(f"[paper] {atom_id} SKIPPED — no abstract and no PDF opening; nothing "
-            f"written (s2_verdict={paper.get(S2_VERDICT)}), will retry until the attempt cap")
+            f"written (s2_verdict={paper.get(S2_VERDICT)})")
         return None
 
     md = paper_to_markdown_full(paper, None)

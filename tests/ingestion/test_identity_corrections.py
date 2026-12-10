@@ -92,7 +92,6 @@ def test_a_path_match_never_becomes_a_source(monkeypatch):
     ("https://researchgate.net/profile/Alice", "https://researchgate.net/profile/Bob"),
     ("https://academia.edu/Alice", "https://academia.edu/Bob"),
     ("https://arxiv.org/a/alice_1", "https://arxiv.org/a/bob_1"),
-    ("https://github.com/orgs/alice", "https://github.com/orgs/bob"),
 ])
 def test_accounts_on_the_same_platform_do_not_share_trust(alice, bob):
     assert ci(alice) and ci(bob) and ci(alice) != ci(bob)

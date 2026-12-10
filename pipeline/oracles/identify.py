@@ -1,9 +1,10 @@
 """
-pipeline/oracles/identify.py — resolve a reference to a minted root entity.
+pipeline/oracles/identify.py — turn a reference into a minted root entity.
 
 An X handle becomes an `x:user:{id}` from its profile, an ORCID or OpenAlex author URL a scholar
-entity, a research venue's URL an OpenAlex source, a Substack or blog URL its site entity; then the
-resolve runs, so the reference lands on its cluster's current head. Network calls live here.
+entity, a research venue's URL an OpenAlex source, a Substack or blog URL its site entity. The
+caller runs the resolve after it, so the reference lands on its cluster's current head. Network
+calls live here.
 """
 
 from __future__ import annotations
@@ -13,11 +14,13 @@ from urllib.parse import urlparse
 
 from pipeline.ingestion.utils import log
 from pipeline.kb import derive
-from pipeline.kb import resolve
 from pipeline.kb import schema
+from pipeline.kb import substack_hosts
 from pipeline.oracles import reference
+from pipeline.oracles.reference import OPENALEX_ID_RE
 from pipeline.platforms import sessions
 from pipeline.platforms.papers import openalex
+from pipeline.platforms.substack import publication
 from pipeline.platforms.x import profile as x_profile
 
 
@@ -48,12 +51,15 @@ def fetch_x_identity(handle: str) -> dict | None:
     }
 
 
-def resolve_handle(conn, raw: str) -> str | None:
-    """A pasted handle/URL → a resolved `canonical_id`, minting + resolving the entity along the
-    way. X handle → `fetch_x_identity`; an academic identity URL → a scholar entity; a research
-    venue → an `openalex:S…` entity; a substack.com (or any other home) URL → a substack or blog
-    entity keyed on its subdomain/host. Returns None when unresolvable (fail-safe). Runs the full
-    resolution after minting so the new entity merges into an existing cluster it cross-links.
+def mint(conn, raw: str) -> str | None:
+    """A pasted handle/URL → the entity it names, minted with its links: X handle →
+    `fetch_x_identity`; an academic identity URL → a scholar entity; a research venue → an
+    `openalex:S…` entity; a substack.com (or any other home) URL → a substack or blog entity keyed
+    on its subdomain/host, after asking a new blog host whether Substack serves it
+    (`substack_hosts.probe`, bounded by its timeout). Returns the entity id, or None when
+    unresolvable (fail-safe). The caller resolves after it (`admit.confirm`, which puts the pick
+    on the roster first), so the new entity merges into an existing cluster it cross-links. The
+    caller has already refused what cannot be a root (`reference.unsupported_root`).
 
     Order matters between the OpenAlex check and the blog fallthrough, and only in that direction:
     a venue that is not recognised is still a usable blog, while a blog wrongly taken for a venue
@@ -66,11 +72,9 @@ def resolve_handle(conn, raw: str) -> str | None:
     scholar = reference.scholar_root(raw) if raw.startswith("http") else None
     venue = openalex_root(raw) if (scholar is None and raw.startswith("http")) else None
     if scholar:
-        prefix, identifier = scholar
-        if not reference.SCHOLAR_ROOTS[prefix]:
-            # Refused here too: `confirm(add_handles=[…])` reaches this without passing
-            # `reference.unsupported_root`.
-            return None
+        # `admit.confirm` refuses a registry with no works feed (`reference.unsupported_root`)
+        # before this is reached, so the identifier is an ORCID.
+        _prefix, identifier = scholar
         eid = _mint_orcid_entity(conn, identifier)
         if not eid:
             return None
@@ -86,6 +90,10 @@ def resolve_handle(conn, raw: str) -> str | None:
         eid = derive.substack_entity_id(None, url) if "substack.com" in url \
             else derive.blog_entity_id(url)
         schema.upsert_entity(conn, eid, identity_links=[url])
+        # A Substack on its own domain joins the person's Substack in the resolve below: ask the
+        # host now rather than wait for maintenance, so the add lands on their cluster.
+        substack_hosts.probe(conn, [substack_hosts.blog_host(eid)],
+                             within=publication.PROBE_TIMEOUT)
     else:
         ident = fetch_x_identity(raw)
         if not ident:
@@ -96,9 +104,7 @@ def resolve_handle(conn, raw: str) -> str | None:
                              identity_links=[ident["site"]] if ident.get("site") else None,
                              profile=prof or None)
 
-    resolve.resolve_entities(conn)                 # recompute canonical (merge if it cross-links)
-    row = schema.get_entity(conn, eid)
-    return (row["canonical_id"] if row and row["canonical_id"] else eid)
+    return eid
 
 
 def _mint_orcid_entity(conn, orcid: str) -> str | None:
@@ -128,12 +134,6 @@ def _mint_orcid_entity(conn, orcid: str) -> str | None:
     return eid
 
 
-# An OpenAlex id URL pasted directly — `https://openalex.org/A5009290031` (an author) or
-# `https://openalex.org/S4393918830` (a source). Both letters, because both refusal messages name
-# one of these as the shape that works.
-_OPENALEX_ID_RE = re.compile(r"openalex\.org/([AS]\d+)\b", re.I)
-
-
 def openalex_root(reference: str) -> dict | None:
     """A URL that names an OpenAlex id → `{openalex_id, name, works}`, or None if it is not one.
 
@@ -147,7 +147,9 @@ def openalex_root(reference: str) -> dict | None:
     """
 
     r = (reference or "").strip()
-    direct = _OPENALEX_ID_RE.search(r)
+    # An OpenAlex id URL pasted directly: `https://openalex.org/A5009290031` (an author) or
+    # `https://openalex.org/S4393918830` (a source).
+    direct = OPENALEX_ID_RE.search(r)
     if direct:
         oid = direct.group(1).upper()
         adapter = openalex.OpenAlexClient()

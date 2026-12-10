@@ -273,7 +273,9 @@ def test_read_opyt_cookies_read_back_empty_is_not_logged_out(monkeypatch):
     monkeypatch.setattr(bc, "_read_one", lambda _b, _d, **_: ({}, None))
     with pytest.raises(SyncAuthError) as ei:
         bc.read_opyt_cookies(["x.com"], "auth_token", source="X")
-    assert "chrome@opyt/Default" in str(ei.value) and "returned nothing" in str(ei.value)
+    msg = str(ei.value)
+    assert "chrome@opyt/Default" in msg and "returned nothing" in msg
+    assert "onboard(source='x')" in msg
 
 
 def test_read_opyt_cookies_reads_only_the_managed_cookie_file(monkeypatch):

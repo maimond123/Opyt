@@ -1,5 +1,5 @@
-"""OpenAlex author reads: `works` (newest first) and `year_counts` (one `group_by` call), and the
-breaker the client shares with the Frontier works adapter.
+"""OpenAlex author reads: `works` (newest first), and the breaker the client shares with the
+Frontier works adapter.
 
 These test the platform client.
 Offline: the client's transport is monkeypatched with byte literals, and the breaker is injected.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from pipeline.frontier import openalex_candidates
+from pipeline.look import openalex_candidates
 from pipeline.platforms.papers import openalex
 from pipeline.platforms.papers import registry as paper_registry
 
@@ -43,9 +43,6 @@ _AUTHOR = json.dumps({
     "topics": [{"display_name": "Atmospheric chemistry and aerosols"}],
 }).encode()
 
-_GROUP_BY = json.dumps({"group_by": [{"key": "2026", "count": 14}, {"key": "2025", "count": 14},
-                                     {"key": "2024", "count": 30},
-                                     {"key": "bad", "count": 1}]}).encode()
 
 
 def _adapter(monkeypatch, body, seen=None):
@@ -70,16 +67,6 @@ def test_recent_works_sorts_by_date_not_relevance(monkeypatch):
     assert "sort=publication_date%3Adesc" in seen["url"]
     assert "per-page=25" in seen["url"]
     assert len(works) == 3
-
-
-def test_year_counts_returns_the_whole_distribution_in_one_call(monkeypatch):
-    """This is what lets the lookback question carry real numbers instead of blind presets. A
-    `group_by` returns every year bucket, not a page of them."""
-    seen = {}
-    a = _adapter(monkeypatch, _GROUP_BY, seen)
-
-    assert a.year_counts("A5043841592") == {2026: 14, 2025: 14, 2024: 30}
-    assert "group_by=publication_year" in seen["url"]
 
 
 def test_the_openalex_breaker_is_shared_with_the_frontier_works_adapter():

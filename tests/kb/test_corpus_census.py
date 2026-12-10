@@ -131,7 +131,7 @@ def test_an_over_large_ask_is_clamped_not_refused(conn):
     _seed(conn, [(f"x:w{i}", "2026-08-01") for i in range(20)])
 
     assert cc.corpus_sample(conn, 10_000)["sampled"] == 20      # clamped to SAMPLE_MAX, then store
-    assert cc.SAMPLE_MAX == 500
+    assert cc.SAMPLE_MAX == 250      # fits one answer (docs/plans/2026-12-07-answers-fit-the-client.md)
 
 
 # ── through the aggregate surface ───────────────────────────────────────────────

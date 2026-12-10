@@ -44,6 +44,8 @@ class _MCP:
 @pytest.fixture()
 def onboard(monkeypatch, tmp_path):
     monkeypatch.setenv("OPYT_HOME", str(tmp_path))
+    # A call at the curation phase waits for the read under way; here nothing is reading.
+    monkeypatch.setattr(phase, "WAIT_S", 0.0)
     m = _MCP()
     onboard_tools.register_onboard_tools(m)
     return m.tools["onboard"]
@@ -122,8 +124,9 @@ def _at_sources(monkeypatch, *, connected: bool = False, substack: bool = False,
     monkeypatch.setattr(connections, "managed_substack_session_ready", lambda **kw: True)
     monkeypatch.setattr(phase, "_store_sources",
                         lambda: {**phase._NO_STORE_SOURCES, **store})
-    monkeypatch.setattr(collectors, "curation_pending",
-                        lambda live: sorted(live))   # nothing read yet
+    monkeypatch.setattr(collectors, "curation",
+                        lambda live: collectors.Curation(sorted(live), {}, unread=[   # none read
+                            k for k, (p, _w) in collectors.CLOCKS.items() if p in live]))
 
 
 def test_nothing_connected_offers_every_root_not_just_x(onboard, monkeypatch):
@@ -669,7 +672,8 @@ def test_a_platform_connected_after_another_succeeded_is_still_read(onboard, mon
     monkeypatch.setattr(connections, "_connected_substack", lambda: True)
     monkeypatch.setattr(connections, "_connected_x", lambda: False)
 
-    _record_ok("substack_follows")
+    for c in ("substack_follows", "substack_subscriptions", "substack_saved_signals"):
+        _record_ok(c)
     assert phase.derive()["phase"] == "done"          # Substack alone is finished
 
     monkeypatch.setattr(connections, "_connected_x", lambda: True)
@@ -678,8 +682,9 @@ def test_a_platform_connected_after_another_succeeded_is_still_read(onboard, mon
     assert state["phase"] == "curation"                        # …and X reopens it
     assert state["curation"]["pending"] == ["x"]               # for X only
 
-    _record_ok("x_lists")
-    assert phase.derive()["phase"] == "done"           # one X collector settles X
+    for c in ("x_lists", "x_following", "x_likes", "x_bookmark_signals"):
+        _record_ok(c)
+    assert phase.derive()["phase"] == "done"           # X's whole first read settles X
 
 
 def test_onboard_runs_no_collector_in_this_process(onboard, monkeypatch, tmp_path):
@@ -709,7 +714,7 @@ def test_an_import_is_queued_even_when_the_walk_already_read_the_platform(
     on it would never be woken — the shape of the defect where Substack connected
     after X got no import at all."""
     _connected(monkeypatch)
-    monkeypatch.setattr(collectors, "curation_pending", lambda live: [])
+    monkeypatch.setattr(collectors, "curation", lambda live: collectors.Curation([], {}))
 
     out = onboard()
 
@@ -744,28 +749,27 @@ def _at_curation(monkeypatch):
     _connected(monkeypatch)
 
 
-def test_the_curation_phase_says_the_walk_is_running_not_that_setup_is_unfinished(
-        onboard, monkeypatch):
-    """⚠️ THE ORDINARY STATE NOW, not a race. The walk took ~8s on a thread; in the worker it
-    waits its turn, and with no question to answer it has had no time at all. "Setup is not
-    finished, call `onboard` again" would send the host into a polling loop over work nobody can
-    speed up."""
+def test_the_curation_phase_asks_again_now_not_in_a_few_minutes(onboard, monkeypatch):
+    """A first read takes a minute or two (MCPtrace: 50-56 s for ~800 people on 2026-12-05,
+    131 s for 1,190 on 2026-12-07). Told "a few
+    minutes", the host ended its turn and the user never saw their list ranked (dd48c14f). The
+    call has already waited, so what is left is short: ask again at once."""
     _at_curation(monkeypatch)
 
     out = onboard()
 
     assert out["phase"] == "curation"
-    assert "not ready to choose from yet" in out["message"]
-    assert "do not call `screen` yet" in out["message"]
-    assert "call `onboard` again in a few minutes" in out["message"]
-    assert "not finished" not in out["message"]
+    assert "Do not call `screen` yet" in out["message"]
+    assert "call `onboard()` again now" in out["message"]
+    assert "a minute or two" in out["message"]
+    assert "few minutes" not in out["message"]
 
 
 # ── phase 4: the handoff ────────────────────────────────────────────────────
 
 def _all_done(monkeypatch, candidates=0, **store):
     _at_curation(monkeypatch)
-    monkeypatch.setattr(collectors, "curation_pending", lambda live: [])
+    monkeypatch.setattr(collectors, "curation", lambda live: collectors.Curation([], {}))
     monkeypatch.setattr(handoff, "_candidate_count", lambda: candidates)
 
 
@@ -861,24 +865,6 @@ def test_a_user_who_named_something_is_not_asked_what_they_are_into(onboard, mon
 
     assert "What topics are you into" not in msg
     assert "hopper" in msg and "add_handles" in msg
-
-
-def test_a_watch_only_store_is_still_asked_what_the_user_is_into(onboard, monkeypatch):
-    """A store carrying six watches and zero atoms got the
-    generic open-roots list, because watch rows counted as "named something". The flow's
-    question is "is there anything to PLAY with" — and watches stage an inbox, not a library.
-    The opener stays truthful for this state: it credits the watches instead of claiming
-    "nothing watched"."""
-    _done_blind(monkeypatch)
-    monkeypatch.setattr(phase, "_store_sources",
-                        lambda: {**phase._NO_STORE_SOURCES,
-                                 "topics": True})
-
-    msg = onboard()["message"]
-
-    assert "What topics are you into" in msg
-    assert "nothing watched" not in msg
-    assert "watching for new papers and repos" in msg
 
 
 def test_an_unreadable_atom_count_never_claims_an_empty_store(onboard, monkeypatch):
@@ -990,7 +976,7 @@ def test_connecting_carries_no_report_on_the_import(onboard, monkeypatch, tmp_pa
 def test_the_host_is_told_not_to_screen_in_the_same_turn(onboard, monkeypatch):
     """The screen is SCORED on these signals — a candidate list built before the walk lands is
     not a thin list, it is a WRONG one, with no symptom."""
-    assert "do not call `screen` in this same turn" in \
+    assert "Do not call `screen` until `onboard` says setup is complete" in \
         kickoff._queue_curation_walk()["host_note"]
 
 
@@ -1072,3 +1058,271 @@ def test_substack_first_then_x_queues_every_rail(onboard, monkeypatch, tmp_path)
     assert "bookmarks_import" in out["backlog_queued"]
     jobs = _jobs(tmp_path)
     assert set(jobs) == {"scrapers"} and jobs["scrapers"].due_at <= time.time() + 1
+
+
+# ── "complete" means collection finished, not that one collector succeeded once ─────────────
+#
+# MCPtrace dd48c14f (2026-12-05): `onboard` said "Setup is complete. 571 people are ready" at
+# 18 s, when X Likes had finished its walk and Following, Bookmarks and Lists were still paging;
+# `screen` said 804 at 21 s, and the walks finished at 20, 44 and 56 s. The ranking the user saw
+# was built from part of the list.
+
+def _walking(collector, *, started=None):
+    """A first walk of `collector` under way: begun, pages still owed, never finished."""
+    from datetime import datetime, timezone
+    from pipeline.curation import listings
+    from pipeline.kb import schema
+    conn = schema.connect()
+    try:
+        listings.init_schema(conn)
+        listings.start(conn, collector, "viewer", listings.Branch("op"),
+                       started or datetime.now(timezone.utc))
+    finally:
+        conn.close()
+
+
+_REAL_CURATION = collectors.curation
+
+
+def _at_sources_real_collectors(monkeypatch):
+    """X connected, with the collectors' state read from the store this test writes."""
+    _at_sources(monkeypatch, connected=True)
+    monkeypatch.setattr(collectors, "curation", _REAL_CURATION)
+
+
+def test_one_collector_finished_while_the_others_page_is_not_complete(onboard, monkeypatch):
+    _at_sources_real_collectors(monkeypatch)
+    _record_ok("x_likes")
+    for c in ("x_following", "x_bookmarks", "x_lists"):
+        _walking(c)
+
+    out = onboard()
+
+    assert out["status"] == "in_progress" and out["phase"] == "curation"
+    assert "Setup is complete" not in out["message"]
+
+
+def test_complete_once_every_collector_of_the_platform_has_finished(onboard, monkeypatch):
+    _at_sources_real_collectors(monkeypatch)
+    for c in ("x_likes", "x_following", "x_bookmark_signals", "x_lists"):
+        _record_ok(c)
+
+    out = onboard()
+
+    assert out["status"] == "ok" and out["phase"] == "done"
+
+
+_X_CLOCKS = ("x_likes", "x_following", "x_bookmark_signals", "x_lists")
+
+
+def test_a_read_that_finishes_while_the_call_waits_answers_complete(onboard, monkeypatch):
+    """A first read takes a minute or two, so the call waits for it (up to `WAIT_S`) instead of
+    sending the host away. The clock is faked: each poll is one second of it."""
+    import time as _t
+    _at_sources_real_collectors(monkeypatch)
+    monkeypatch.setattr(phase, "WAIT_S", 40.0)
+    now, polls = [0.0], []
+    monkeypatch.setattr(_t, "monotonic", lambda: now[0])
+
+    def _sleep(s):
+        now[0] += s
+        polls.append(s)
+        if len(polls) == 3:             # the read finishes three seconds into the wait
+            for c in _X_CLOCKS:
+                _record_ok(c)
+    monkeypatch.setattr(_t, "sleep", _sleep)
+    _record_ok("x_likes")
+    _walking("x_following")
+
+    out = onboard()
+
+    assert out["status"] == "ok" and out["phase"] == "done"
+    assert len(polls) == 3
+
+
+def test_the_wait_ends_at_its_limit_and_says_to_ask_again(onboard, monkeypatch):
+    import time as _t
+    _at_sources_real_collectors(monkeypatch)
+    monkeypatch.setattr(phase, "WAIT_S", 40.0)
+    now = [0.0]
+    monkeypatch.setattr(_t, "monotonic", lambda: now[0])
+    monkeypatch.setattr(_t, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    # The worker check is cached in time too; forty fake seconds would expire it.
+    monkeypatch.setattr(liveness, "repair_or_report_cached",
+                        lambda **kw: {"ok": True, "status": "running"})
+    _walking("x_following")
+
+    out = onboard()
+
+    assert out["phase"] == "curation" and 40.0 <= now[0] < 42.0
+    assert "call `onboard()` again now" in out["message"]
+
+
+def test_a_down_worker_is_not_waited_for(onboard, monkeypatch):
+    """Nothing reads while the worker is down, so waiting would only hold the call."""
+    import time as _t
+    _at_sources_real_collectors(monkeypatch)
+    monkeypatch.setattr(phase, "WAIT_S", 40.0)
+    monkeypatch.setattr(liveness, "repair_or_report_cached",
+                        lambda **kw: {"ok": False, "status": "refused", "cause": "off"})
+    monkeypatch.setattr(_t, "sleep", lambda s: pytest.fail("waited on a down worker"))
+    _walking("x_following")
+
+    assert onboard()["phase"] == "curation"
+
+
+# ── a first read that stalls or is refused ends setup, with the reason ──────────────────────
+
+def test_a_read_stalled_past_the_limit_ends_setup_and_says_so(onboard, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    _at_sources_real_collectors(monkeypatch)
+    _record_ok("x_likes")
+    _walking("x_following",
+             started=datetime.now(timezone.utc) - collectors.STALL_LIMIT - timedelta(minutes=1))
+
+    out = onboard()
+
+    assert out["status"] == "ok" and out["phase"] == "done"
+    assert "X stopped answering partway" in out["message"]
+
+
+def test_a_read_inside_the_limit_is_still_in_progress(onboard, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    _at_sources_real_collectors(monkeypatch)
+    _walking("x_following",
+             started=datetime.now(timezone.utc) - collectors.STALL_LIMIT + timedelta(minutes=1))
+
+    assert onboard()["phase"] == "curation"
+
+
+@pytest.mark.parametrize("cause, says, step", [
+    ("refused:x:locked", "account is locked", "unlock the account at x.com"),
+    ("x_session", "X needs reconnecting", "onboard(source='x')"),
+])
+def test_a_refused_read_ends_setup_at_once_with_the_refusal(onboard, monkeypatch, cause, says,
+                                                            step):
+    """A locked account or a dead session never clears by waiting, so setup does not wait out the
+    limit for it. The walk may never have started: X refused the first request."""
+    from pipeline.worker.quota_loop import loop_state
+    _at_sources_real_collectors(monkeypatch)
+    loop_state.set_state(collectors.X_QUOTAS[1], "paused", cause=cause)
+
+    out = onboard()
+
+    assert out["status"] == "ok" and out["phase"] == "done"
+    assert says in out["message"] and step in out["message"]
+    assert "stopped answering" not in out["message"]
+
+
+def test_a_stopped_platform_is_not_still_scoring(onboard, monkeypatch):
+    from pipeline.curation import still_scoring
+    from pipeline.worker.quota_loop import loop_state
+    _at_sources_real_collectors(monkeypatch)
+    loop_state.set_state(collectors.X_QUOTAS[0], "paused", cause="refused:x:locked")
+
+    assert still_scoring.still_scoring_notice() is None
+
+
+def _r(platform, finished, started_at=None, collector="x_following"):
+    return collectors.Reading(platform, finished, started_at, collector)
+
+
+@pytest.mark.parametrize("readings, held, expect", [
+    ([_r("x", True), _r("x", True)], {}, ([], {})),
+    ([_r("x", True), _r("x", False, "2026-12-07T11:55:00+00:00")], {}, (["x"], {})),
+    ([_r("x", True), _r("x", False, "2026-12-07T11:49:00+00:00")], {}, ([], {"x": "stalled"})),
+    ([_r("x", False)], {"x": "x:locked"}, ([], {"x": "x:locked"})),
+    ([_r("x", True)], {"x": "x:locked"}, ([], {})),        # read before the lock: read
+    ([_r("x", False)], {}, (["x"], {})),                    # no walk yet: still pending
+    ([_r("x", True), _r("substack", False)], {}, ([], {})),  # substack not connected
+])
+def test_decide_with_plain_values(readings, held, expect):
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    got = collectors.decide({"x"}, readings, held, now)
+    assert (got.pending, got.stopped) == expect
+
+
+# ── a read past SLOW_AFTER: carry on, don't keep calling (David, 2026-12-07) ────────────────
+
+def test_a_slow_read_says_carry_on_and_does_not_wait(onboard, monkeypatch):
+    """A healthy first read took 131 s at most; past three minutes it is likely stuck on retries,
+    and "call again now" would have the host call every 40 s until the stall limit."""
+    import time as _t
+    from datetime import datetime, timedelta, timezone
+    _at_sources_real_collectors(monkeypatch)
+    monkeypatch.setattr(phase, "WAIT_S", 40.0)
+    monkeypatch.setattr(_t, "sleep", lambda s: pytest.fail("waited on a slow read"))
+    _walking("x_bookmarks",
+             started=datetime.now(timezone.utc) - collectors.SLOW_AFTER - timedelta(seconds=30))
+
+    out = onboard()
+
+    assert out["phase"] == "curation"
+    assert "carry on with the user" in out["message"]
+    assert "Do not call `screen` yet" in out["message"]
+    assert "again now" not in out["message"]
+
+
+def test_a_read_inside_slow_after_still_says_again_now(onboard, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    _at_sources_real_collectors(monkeypatch)
+    _walking("x_bookmarks",
+             started=datetime.now(timezone.utc) - collectors.SLOW_AFTER + timedelta(seconds=30))
+
+    out = onboard()
+
+    assert "call `onboard()` again now" in out["message"]
+    assert "carry on" not in out["message"]
+
+
+def test_the_answer_names_what_is_still_unread(onboard, monkeypatch):
+    """MCPtrace 27d9badb (2026-12-07): Following finished in 27 s and Lists took 3½ minutes more,
+    while setup kept saying it was "still reading who this user follows"."""
+    _at_sources_real_collectors(monkeypatch)
+    for c in ("x_following", "x_likes", "x_bookmark_signals"):
+        _record_ok(c)
+    _walking("x_lists")
+
+    out = onboard()
+
+    assert out["phase"] == "curation"
+    assert "OPYT is still reading the user's X Lists;" in out["message"]
+    assert "follows" not in out["message"].split("These also work now")[0]
+
+
+@pytest.mark.parametrize("unread, words", [
+    (["x_lists"], "the user's X Lists"),
+    (["x_following", "x_lists"], "who the user follows on X and the user's X Lists"),
+    (["x_likes", "x_bookmark_signals", "x_lists"],
+     "the user's X likes, the user's X bookmarks and the user's X Lists"),
+])
+def test_reading_names_the_unfinished_collectors(unread, words):
+    assert collectors.reading(unread) == words
+
+
+def test_every_collector_has_plain_words():
+    assert set(collectors.READS) == set(collectors.CLOCKS)
+
+
+def test_decide_lists_only_a_pending_platforms_unfinished_collectors():
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    got = collectors.decide({"x", "substack"}, [
+        _r("x", True, collector="x_following"),
+        _r("x", False, "2026-12-07T11:59:00+00:00", collector="x_lists"),
+        _r("substack", False, "2026-12-07T11:00:00+00:00", collector="substack_follows"),
+    ], {}, now)
+    assert (got.pending, got.stopped, got.unread) == (["x"], {"substack": "stalled"}, ["x_lists"])
+
+
+@pytest.mark.parametrize("started, slow", [
+    ("2026-12-07T11:58:00+00:00", []),          # 2 min: healthy
+    ("2026-12-07T11:56:00+00:00", ["x"]),       # 4 min: slow, still pending
+    ("2026-12-07T11:49:00+00:00", []),          # 11 min: stopped, not slow
+])
+def test_decide_marks_a_slow_read(started, slow):
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
+    got = collectors.decide({"x"}, [_r("x", True), _r("x", False, started)], {}, now)
+    assert got.slow == slow

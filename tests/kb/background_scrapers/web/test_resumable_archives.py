@@ -161,37 +161,6 @@ def test_progress_reports_unsaved_archive_units_even_when_parent_has_no_failure(
     assert pick["stuck"] == {"cause": "unsaved", "detail": "archive document did not save"}
 
 
-def test_first_github_archive_ignores_existing_atom_cursor(conn, oracle, monkeypatch):
-    _pair(conn, "github", "alice", cursor_ts="2026-09-01T00:00:00Z")
-    source = Archives()
-    loop = loops.web_loop()
-    assert loop.run_unit(conn, source, source.next_unit(conn, utc_now())).result == "started"
-    walk = walks.active(conn, "pair|x:user:1|github|alice")
-    assert walk.spec["since"] is None
-
-
-def test_linked_repository_keeps_referenced_provenance_without_reading_owner_profile(conn, oracle, monkeypatch):
-    _found(conn, "https://github.com/alice/repo", source_type="github")
-    def no_profile(*args):
-        pytest.fail("a reference to one repo must not crawl its owner's profile")
-    monkeypatch.setattr("pipeline.platforms.github.api.fetch_user", no_profile)
-    loop = loops.web_loop()
-    source = Archives()
-    assert loop.run_unit(conn, source, source.next_unit(conn, utc_now())).result == "started"
-    walk = walks.active(conn, "found|x:user:1|github|https://github.com/alice/repo")
-    assert walk.spec["entry_mode"] == "author_referenced"
-
-
-def test_reserved_github_path_is_skipped_before_any_profile_or_archive_request(conn, oracle, monkeypatch):
-    _found(conn, "https://github.com/sponsors/alice", source_type="github")
-    monkeypatch.setattr("pipeline.platforms.github.api.fetch_user",
-                        lambda *a: pytest.fail("reserved route spent a request"))
-    loop = loops.web_loop()
-    source = Archives()
-    assert loop.run_unit(conn, source, source.next_unit(conn, utc_now())).result == "skipped"
-    assert not conn.execute("SELECT 1 FROM archive_walks").fetchone()
-
-
 def test_a_post_given_up_on_lets_discovery_go_on_but_claims_no_coverage(conn, archive, monkeypatch):
     """Seen live: Substack refused one listed post, and discovery's links stage waits
     on the archive's first pull. Given up on, that post must not hold discovery back for good, and
@@ -212,39 +181,15 @@ def test_a_post_given_up_on_lets_discovery_go_on_but_claims_no_coverage(conn, ar
     assert archive[1].next_unit(conn, utc_now()) is None
 
 
-def test_a_found_github_source_walk_brings_it_in_under_the_id_github_spells(conn, oracle,
-                                                                           monkeypatch):
-    """The walk writes the repos under the one id GitHub spells
-    (`github:Karpathy`), and that account joins the Oracle it was found for."""
-    import base64
-    from .test_archive_adapters import Response
-
-    from pipeline.oracles import review_items
-    with conn:                                  # what discovery's register writes for a sure one
-        review_items.write_found(conn, CID, [{"source_type": "github", "status": "added",
-                                              "url": "https://github.com/karpathy"}])
-        conn.execute("INSERT INTO found_sources (canonical_id, source_type, url, metadata, "
-                     "found_at) VALUES (?, 'github', 'https://github.com/karpathy', '{}', ?)",
-                     (CID, utc_now().isoformat()))
-
-    repo = {"full_name": "Karpathy/nanoGPT", "name": "nanoGPT", "owner": {"login": "Karpathy"},
-            "html_url": "https://github.com/Karpathy/nanoGPT", "fork": False,
-            "pushed_at": "2026-10-01T00:00:00Z", "description": "The simplest GPT"}
-    readme = {"encoding": "base64", "content": base64.b64encode(b"# nanoGPT").decode()}
-
-    def answers(path, params=None, **kw):
-        if path == "/users/karpathy/repos":
-            return Response([repo] if params["page"] == 1 else [])
-        return Response(readme) if path.endswith("/readme") else Response({}, 404)
-    monkeypatch.setattr("pipeline.oracles.sources.archive.github.get", answers)
+def test_github_rows_left_from_before_2026_12_05_begin_no_walk(conn, oracle):
+    """OPYT no longer walks a GitHub account: neither its refresh row nor an unpulled first-pull
+    row begins a walk or reads GitHub."""
+    _pair(conn, "github", "alice")
+    _found(conn, "https://github.com/alice", source_type="github")
     loop = loops.web_loop()
-    source = next(s for s in loop.sources if isinstance(s, Archives))
-    for _ in range(10):
-        if (unit := source.next_unit(conn, utc_now())) is None:
-            break
-        loop.run_unit(conn, source, unit)
-
-    assert {r[0] for r in conn.execute("SELECT who_id FROM atoms")} == {"github:Karpathy"}
-    assert {r[0] for r in conn.execute(
-        "SELECT entity_id FROM entities WHERE entity_id LIKE 'github:%'")} == {"github:Karpathy"}
-    assert schema.current_canonical(conn, "github:Karpathy") == schema.current_canonical(conn, CID)
+    for source in (s for s in loop.sources if isinstance(s, (Archives, WebNewPosts))):
+        for _ in range(3):
+            if (unit := source.next_unit(conn, utc_now())) is None:
+                break
+            loop.run_unit(conn, source, unit)
+    assert not conn.execute("SELECT 1 FROM archive_walks").fetchone()

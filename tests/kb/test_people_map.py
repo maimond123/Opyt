@@ -9,7 +9,7 @@ from __future__ import annotations
 import random
 
 from pipeline.kb import schema
-from pipeline.oracles import people_map, probe_store
+from pipeline.oracles import people_map, probe_store, word_groups
 from tests import mcp_session
 
 TOPICS = {
@@ -36,7 +36,7 @@ def _people(per_topic=25, seed=1):
 def test_each_group_holds_one_subject_and_each_oracle_lands_in_its_own():
     people, topic_of = _people()
     oracles = [["new " + TOPICS["biology"]], ["the " + TOPICS["markets"]], ["nothing shared"]]
-    groups, placed = people_map.group(people, oracles)
+    groups, placed = word_groups.group(people, oracles)
 
     assert len(groups) == len(TOPICS)
     by_id = {}
@@ -50,11 +50,11 @@ def test_each_group_holds_one_subject_and_each_oracle_lands_in_its_own():
 
 def test_the_same_store_gives_the_same_map():
     people, _ = _people()
-    assert people_map.group(people, []) == people_map.group(people, [])
+    assert word_groups.group(people, []) == word_groups.group(people, [])
 
 
 def test_links_mentions_and_stop_words_are_not_words():
-    assert people_map.tokens(["The rollup at https://x.com/a/1 by @vitalik is [here](https://b)"]) \
+    assert word_groups.tokens(["The rollup at https://x.com/a/1 by @vitalik is [here](https://b)"]) \
         == ["rollup"]
 
 

@@ -32,14 +32,12 @@ from pipeline.kb import derive, schema
 from pipeline.oracles import mentions, people_map, probe_store, ranking, roster
 from pipeline.retrieval import corpus_census
 from pipeline.retrieval.rank import content_words, fts_phrase
-from pipeline.topics import store as topics_store
 
 _HISTORY = "offers.json"
 
 # What each offer's measurement must reach; starting values, to be tuned from measurement. A feature the user has used needs twice its bar: it returns only on a strong fit.
 BARS = {
     "circle": 5,                        # sampled people whose posts hold the subject's phrase
-    "topic": 10,                        # items on a subject no followed topic covers yet
     "people": 5,                        # sampled people on the subject, or waiting to be screened
     "engages": 5,                       # people one Oracle's posts name
     "oracle": 2,                        # their posts the user saved
@@ -49,7 +47,7 @@ BARS = {
 
 # The feature each offer leads to. No offer is made on a call that already uses its feature, and
 # once the user has used it, it needs a strong fit.
-FEATURE = {"circle": "circle", "topic": "topic", "people": "people",
+FEATURE = {"circle": "circle", "people": "people",
            "engages": "engages", "oracle": "people", "map": "map",
            "reader_view": "reader_view"}
 
@@ -89,7 +87,7 @@ class Author:
     """The person behind an opened or saved post."""
 
     name: str
-    reference: str | None   # what `add_oracle` takes for them
+    reference: str | None   # what `oracle` confirm's `add_handles` takes for them
     oracle: str | None      # their Oracle label, when the post is an Oracle's X post
     is_oracle: bool
     saved: int              # their posts the user saved
@@ -102,9 +100,7 @@ class Facts:
 
     subject: str | None = None
     hits: int = 0                               # the hits a search answered with
-    items: int = 0                              # atoms holding the subject, or the whole store
     people: int = 0                             # sampled people holding it, or everyone sampled
-    followed: frozenset[str] = frozenset()      # followed topics' names and words, lowercased
     waiting: int = 0                            # people waiting to be screened
     author: Author | None = None
     top_oracle: tuple[str, int] | None = None   # the Oracle whose posts name the most people
@@ -122,16 +118,12 @@ def feature_of(call: Call) -> str | None:
     """The catalog feature a call uses, or None."""
     args = call.args
     match call.tool, args.get("action"):
-        case "watch", _:
-            return "topic"
         case "oracle", "candidates":
             return "engages" if args.get("oracle") else ("circle" if args.get("query") else None)
         case "oracle", "confirm":
             return "people"
         case "oracle", "map":
             return "map"
-        case "add_oracle", _:
-            return "people" if args.get("confirm") else None
         case "reader_view", _:
             return "reader_view"
     return None
@@ -165,11 +157,11 @@ def push(offers: list[Offer], doing: str | None, history: History) -> Offer | No
 def menu(call: Call, facts: Facts) -> list[Offer]:
     """This call's offers, the most fitting first, each with its measurement."""
     match call.tool:
-        case "search":
-            subject = _subject_offers(facts, ("circle", "topic", "people")) if facts.subject else []
-            return [*subject, _reader_view_offer(facts)]
-        case "aggregate":
+        case "search" if call.args.get("count"):
             return store_offers(facts)
+        case "search":
+            subject = _subject_offers(facts, ("circle", "people")) if facts.subject else []
+            return [*subject, _reader_view_offer(facts)]
         case "open" | "hopper":
             return _author_offers(facts.author)
         case "oracle":
@@ -186,12 +178,6 @@ def _subject_offers(f: Facts, names: tuple[str, ...]) -> list[Offer]:
             f"and where they split?",
             f"oracle(action='candidates', query={s!r}), then sum up where those people agree "
             f"and split, naming each"),
-        "topic": Offer(
-            "topic", s, 0 if s.strip().lower() in f.followed else f.items, BARS["topic"],
-            f"You have {f.items} items on {s}. Want to be told when something new on it "
-            f"appears, from new papers and repos and from your own people?",
-            f"write a topic on {s} as `watch` describes, show the user watch(action='preview') "
-            f"and create it once they agree"),
         "people": Offer(
             "people", s, f.people, BARS["people"],
             f"{f.people} people you read write about {s}. Want to see which are worth making "
@@ -217,14 +203,9 @@ def _map_offer(f: Facts) -> Offer:
 
 
 def store_offers(f: Facts) -> list[Offer]:
-    """The whole store's offers, for `aggregate` and the new-material tour: a topic to follow
-    while none is followed, then pick people, then the map."""
+    """The whole store's offers, for a counting search and the new-material tour: pick people,
+    then the map."""
     return [
-        Offer("topic", None, 0 if f.followed else 1, 1,
-              "You don't follow any topic yet. Name one and you're told when something new on "
-              "it appears: new papers and repos, and your own people's posts on it.",
-              "ask which subject, write a topic on it as `watch` describes, show the user "
-              "watch(action='preview') and create it once they agree"),
         Offer("people", None, f.waiting, BARS["people"],
               f"{f.waiting} people you follow are waiting to be picked as Oracles. Want to see "
               f"them?",
@@ -245,10 +226,8 @@ def _author_offers(a: Author | None) -> list[Offer]:
         return []
     return [Offer("oracle", a.name, a.saved, BARS["oracle"],
                   f"You've saved {a.saved} posts by {a.name}. Want everything they write?",
-                  (f"add_oracle(reference={a.reference!r}), preview it with the user, then "
-                   f"confirm" if a.reference else
-                   "add_oracle(reference=<their handle or home page>), preview it with the "
-                   "user, then confirm"))]
+                  (f"oracle(action='confirm', add_handles=[{a.reference!r}])" if a.reference
+                   else "oracle(action='confirm', add_handles=[<their handle or home page>])"))]
 
 
 def _people_offers(f: Facts) -> list[Offer]:
@@ -273,6 +252,8 @@ def _people_offers(f: Facts) -> list[Offer]:
 
 def _gather(conn, call: Call, answer: dict) -> Facts:
     match call.tool:
+        case "search" if call.args.get("count"):
+            return _store_facts(conn)
         case "search":
             subject = call.args["query"]
             hits = len(answer.get("hits") or [])
@@ -280,11 +261,7 @@ def _gather(conn, call: Call, answer: dict) -> Facts:
             if not content_words(subject):
                 return Facts(hits=hits)
             return Facts(subject=subject, hits=hits,
-                         items=corpus_census.subject_count(conn, subject),
-                         people=probe_store.count_people_matching(conn, fts_phrase(subject)),
-                         followed=_followed(conn))
-        case "aggregate":
-            return _store_facts(conn)
+                         people=probe_store.count_people_matching(conn, fts_phrase(subject)))
         case "open":
             return Facts(author=_author(conn, answer["who_id"]))
         case "hopper":
@@ -299,13 +276,8 @@ def _gather(conn, call: Call, answer: dict) -> Facts:
 
 
 def _store_facts(conn) -> Facts:
-    return Facts(items=schema.count_atoms(conn), waiting=ranking.waiting_count(conn),
-                 followed=_followed(conn), people=len(probe_store.probed_who_ids(conn)))
-
-
-def _followed(conn) -> frozenset[str]:
-    return frozenset(t.strip().lower() for topic in topics_store.topics(conn)
-                     for t in (topic["name"], *topic["words"]))
+    return Facts(waiting=ranking.waiting_count(conn),
+                 people=len(probe_store.probed_who_ids(conn)))
 
 
 def _author(conn, who_id: str | None) -> Author | None:

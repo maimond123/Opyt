@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,7 +33,6 @@ from pipeline.platforms.browser import cookies, login
 from pipeline.worker import job_queue, liveness
 from pipeline.oracles import roster
 from pipeline.oracles import ranking
-from pipeline.topics import store as topics_store
 
 GOLDEN = Path(__file__).with_name("onboard_answers.json")
 
@@ -43,7 +43,7 @@ _UNSUPPORTED = {"ok": False, "status": "unsupported", "cause": "No helper here."
                 "detail": {}}
 
 
-def _world(monkeypatch, home: Path, *, x=False, sub=False, sub_ready=True, oracles=0, watch=False, read=(), platform="darwin",
+def _world(monkeypatch, home: Path, *, x=False, sub=False, sub_ready=True, oracles=0, read=(), platform="darwin",
            worker=_RUNNING, cached=None, login_start=None,
            profile=False, candidates=0, atoms=0, queued=True, skipped=False,
            github_app=True) -> list:
@@ -65,6 +65,11 @@ def _world(monkeypatch, home: Path, *, x=False, sub=False, sub_ready=True, oracl
                         lambda **_kw: cached if cached is not None else worker)
     monkeypatch.setattr(job_queue, "request_now",
                         lambda rail, **_kw: effects.append(f"request_now:{rail}") or queued)
+    # The clock: a call that waits for a first read sleeps in fake time, so a scenario whose read
+    # never finishes answers at once, as it would after the wait.
+    now = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
 
     def _start(url):
         effects.append(f"login.start:{url}")
@@ -86,9 +91,6 @@ def _world(monkeypatch, home: Path, *, x=False, sub=False, sub_ready=True, oracl
     try:
         for i in range(oracles):
             roster.upsert_oracle(conn, f"person:{i}", f"Person {i}")
-        if watch:
-            topics_store.new_topic(conn, name="Protein design", words=["protein design"],
-                                   people=[], now="2026-10-11T00:00:00Z")
         for collector in read:
             clock.record_run(conn, collector, status="ok")
         conn.commit()
@@ -99,13 +101,17 @@ def _world(monkeypatch, home: Path, *, x=False, sub=False, sub_ready=True, oracl
     return effects
 
 
+# A platform's whole first read: every one of its collectors has finished a walk.
+X_READ = ("x_lists", "x_following", "x_likes", "x_bookmark_signals")
+SUBSTACK_READ = ("substack_follows", "substack_subscriptions", "substack_saved_signals")
+
 # name -> (world knobs, the calls made in order as (source, start))
 SCENARIOS: dict[str, tuple[dict, list[tuple]]] = {
     # ── a `start` word no step takes ─────────────────────────────────────────────────────────
     # `openrouter` and `trial` are retired words.
-    "start_openrouter_refused": ({"x": True, "read": ("x_lists",)}, [(None, "openrouter")]),
-    "start_trial_refused": ({"x": True, "read": ("x_lists",)}, [(None, "trial")]),
-    "start_bogus_refused": ({"x": True, "read": ("x_lists",), "candidates": 2},
+    "start_openrouter_refused": ({"x": True, "read": X_READ}, [(None, "openrouter")]),
+    "start_trial_refused": ({"x": True, "read": X_READ}, [(None, "trial")]),
+    "start_bogus_refused": ({"x": True, "read": X_READ, "candidates": 2},
                             [(None, "bogus")]),
     # ── off macOS ─────────────────────────────────────────────────────────────────────────────
     "linux_unsupported": ({"platform": "linux", "cached": _UNSUPPORTED}, [(None, None)]),
@@ -122,7 +128,7 @@ SCENARIOS: dict[str, tuple[dict, list[tuple]]] = {
     "connect_x_local_refused": ({"login_start": SyncAuthError("No Chrome on this machine.")},
                                 [("x", None)]),
     "connect_substack_local": ({}, [("substack", None)]),
-    "connect_while_done": ({"x": True, "read": ("x_lists",)}, [("substack", None)]),
+    "connect_while_done": ({"x": True, "read": X_READ}, [("substack", None)]),
     # ── the curation walk ─────────────────────────────────────────────────────────────────────
     "curation_x_connected": ({"x": True}, [(None, None)]),
     "curation_both_connected_worker_down": ({"x": True, "sub": True, "worker": _DOWN},
@@ -130,20 +136,19 @@ SCENARIOS: dict[str, tuple[dict, list[tuple]]] = {
     "curation_substack_not_ready": ({"sub": True, "sub_ready": False}, [(None, None)]),
     "curation_queue_refused": ({"x": True, "queued": False}, [(None, None)]),
     # ── done ──────────────────────────────────────────────────────────────────────────────────
-    "done_people_to_choose": ({"x": True, "read": ("x_lists",), "candidates": 7},
+    "done_people_to_choose": ({"x": True, "read": X_READ, "candidates": 7},
                               [(None, None)]),
-    "done_found_nobody": ({"x": True, "sub": True, "read": ("x_lists", "substack_follows")},
+    "done_found_nobody": ({"x": True, "sub": True, "read": X_READ + SUBSTACK_READ},
                           [(None, None)]),
     "done_an_oracle_named": ({"oracles": 1}, [(None, None)]),
     "done_skipped_with_atoms": ({"skipped": True, "atoms": 3}, [(None, None)]),
     "done_skipped_atoms_unreadable": ({"skipped": True, "atoms": RuntimeError("locked")},
                                       [(None, None)]),
-    "done_blind_store_with_a_watch": ({"watch": True}, [(None, None)]),
     "done_blind_store": ({"skipped": True}, [(None, None)]),
     # A build without GitHub's OAuth app (`github_device.CLIENT_ID` empty).
     "start_github_before_its_app_exists": ({"github_app": False}, [(None, "github")]),
     "done_blind_store_x_connected_elsewhere": ({"skipped": True, "sub": True,
-                                                "read": ("substack_follows",)}, [(None, None)]),
+                                                "read": SUBSTACK_READ}, [(None, None)]),
 }
 
 

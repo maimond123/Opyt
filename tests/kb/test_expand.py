@@ -94,8 +94,9 @@ def test_oracle_read_survives_canonical_shift(conn):
 def test_member_profiles_are_the_root_then_every_other_profile_of_theirs(conn):
     """The root as `_root_profile` picks it, then each other profile page of theirs: another X,
     each Substack read by the publication it is (its id may be an author handle, which names no
-    publication), each GitHub account, each ORCID. A blog's home is not a profile page, an
-    OpenAlex author with no ORCID has none, and one publication is read once."""
+    publication), each ORCID. A blog's home is not a profile page, nor a GitHub account (never
+    read, 2026-12-05), an OpenAlex author with no ORCID has none, and one publication is read
+    once."""
     schema.upsert_entity(conn, "x:user:1", name="Carol", profile={"handle": "carol"})
     schema.upsert_entity(conn, "x:user:2", name="Carol Labs", profile={"handle": "carollabs"})
     conn.execute("UPDATE entities SET canonical_id='x:user:1'")
@@ -114,7 +115,6 @@ def test_member_profiles_are_the_root_then_every_other_profile_of_theirs(conn):
         {"seed": "carol", "seed_type": "x"},
         {"seed": "carollabs", "seed_type": "x"},
         {"seed": "https://www.carol.news", "seed_type": "substack"},
-        {"seed": "Carol", "seed_type": "github"},
         {"seed": "0000-0001-2345-6789", "seed_type": "orcid"}]
 
 
@@ -130,7 +130,7 @@ def test_a_substack_root_is_not_read_again_under_its_authors_handle(conn):
 
 
 def test_no_root_reads_no_profile(conn):
-    """A GitHub-only Oracle has no root, so discovery reads nothing for it, as before."""
+    """A GitHub-only Oracle (none can be added now) has no root, so discovery reads nothing."""
     o = {"canonical_id": "github:carol", "members": [{"entity_id": "github:carol"}]}
     assert expand.member_profiles(conn, o) == []
 

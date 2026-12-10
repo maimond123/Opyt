@@ -1,12 +1,19 @@
 """
 pipeline/sharing/page.py — `reader_view`'s page of sources: the items an answer used, from this
-library, on one private link the service serves until nobody has opened it for 90 days
-(`service/pages/`); and taking one down sooner.
+library, on one link the service serves until it is taken down; the list of every page this
+library made; and taking one down.
 
-Opyt cannot see the conversation, so the host names the items. Each is read as the store keeps it,
-without `open()`'s paper full-text read: the page shows a paper's PDF, which the service fetches.
-An install that never shared registers with no label and holds the token aside, as the Google
-connection does (`client.held_token`), so making a page publishes nothing else of the library.
+  make     sends the items to the box (`client.make_page`), which draws the page, fetches its
+           papers' PDFs and keeps its comments, and hands back the link.
+  listing  every page this library made, from this Mac or the user's phone (`client.list_pages`).
+  delete   takes one down on the box, by its link.
+
+Every page lives on the box; the Mac keeps a copy of them all with their comments
+(`page_snapshot.py`). Opyt cannot see the conversation, so the host names the items. Each is read
+as the store keeps it, without `open()`'s paper full-text read: the page shows a paper's PDF,
+which the box fetches. An install that never shared registers with no label and holds the token
+aside, as the Google connection does (`client.held_token`), so making a page publishes nothing
+else of the library.
 
 Every failure is a sentence in the return value, never a raise.
 """
@@ -17,6 +24,8 @@ from urllib.parse import urlparse
 from pipeline.kb import schema
 from pipeline.retrieval.engine import json_obj
 from pipeline.sharing import account, client, page_words
+from pipeline.worker import job_queue
+from pipeline.worker.registry import PAGES
 
 _SELECT = ("SELECT atom_id, source_type, source_url, when_ts, description, payload "
            "FROM atoms WHERE atom_id = ?")
@@ -37,13 +46,29 @@ def make(atom_ids: list[str], title: str | None, note: str | None,
                                 items)
     except client.Failed as e:
         return {"status": "failed", "message": f"the page was not made: {e}"}
+    # The Mac's copy takes the new page now, and keeps its six-hour round from then on.
+    job_queue.request_now(PAGES)
     return {"status": "made", "url": acct.url + made["path"],
             **({"missing": missing} if missing else {}),
-            "message": page_words.made_message(made["days"], missing)}
+            "message": page_words.made_message(missing)}
+
+
+def listing() -> dict:
+    """Every page this library made, newest first, as the box lists them."""
+    acct = account.load()
+    token = acct.token or account.pending_token()
+    if token is None:
+        return {"status": "listed", "pages": [], "message": page_words.listed_message(0)}
+    # A library whose pages were made before the Mac kept a copy starts its copy here.
+    job_queue.enroll(PAGES)
+    try:
+        return client.list_pages(acct._replace(token=token))
+    except client.Failed as e:
+        return {"status": "failed", "message": f"the reader views could not be listed: {e}"}
 
 
 def delete(link: str) -> dict:
-    """Take a page this install made down now, by its link."""
+    """Take a page this library made down now, by its link."""
     acct = account.load()
     token = acct.token or account.pending_token()
     if token is None:
@@ -55,8 +80,9 @@ def delete(link: str) -> dict:
         return {"status": "failed", "message": f"the page was not taken down: {e}"}
     if not got["deleted"]:
         return {"status": "not_found",
-                "message": "no page of this install's has that link: it may have expired already."}
-    return {"status": "deleted", "message": "Taken down. The link now says the page has expired."}
+                "message": "no page of this library's has that link: it may be taken down "
+                           "already."}
+    return {"status": "deleted", "message": "Taken down. The link now says the page is gone."}
 
 
 def _items(atom_ids: list[str]) -> tuple[list[dict], list[str]]:

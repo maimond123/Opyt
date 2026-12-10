@@ -52,7 +52,9 @@ ALLOWED: dict[str, set[str]] = {
     "pipeline/platforms/x/records.py": {P + "collection_page"},
     "pipeline/platforms/x/local.py": {X + "query_ids", X + "contracts", X + "rate",
                                       B + "cookies"},
-    "pipeline/platforms/x/request.py": {X + "contracts", X + "query_ids", X + "rate"},
+    # An error that refuses the account (X's locked account) raises the shared `Refused`.
+    "pipeline/platforms/x/request.py": {X + "contracts", X + "query_ids", X + "rate",
+                                        P + "errors"},
     "pipeline/platforms/x/collections.py": {P + "sessions", X + "request", X + "records",
                                             X + "contracts", P + "collection_page"},
     "pipeline/platforms/x/originals.py": _ENDPOINT | {"pipeline.ingestion.x_render"},

@@ -280,9 +280,11 @@ class LoopProcess:
                 self._start(i)
 
     def _wake_all(self, now: float) -> None:
+        """Work was asked for (a request, or the seeding): every loop looks again, and asks a
+        platform paused on a refusal again (`QuotaLoop.wake`)."""
         self._woken_at = now
         for s in self.loops:
-            s.wake()
+            s.wake(asked=True)
 
     def _halt(self) -> None:
         """Stop every loop and wait while each finishes its unit and releases its lease."""

@@ -16,8 +16,8 @@ Filter: drop RTs and replies-to-others, keep originals + self-threads, no length
 runs before stitching by conversationId, since a conversation includes the author's replies to
 commenters.
 
-Photos are never read here: a post renders the reads the image cache holds, and one with a photo
-still unread owes a `footprint_photos` row with its write.
+Photos are never read: a post renders the chart reads stored before image reading was removed
+(`image_reads.attach_cached`), so a re-walked post hashes the same as its atom.
 
 Dedup is by content hash: a group is rewritten only when its hash changed, and a page another
 lane rewrote meanwhile is not written over (`pages.page_current`). No eligibility gate: one account's own
@@ -37,7 +37,7 @@ from typing import Callable
 
 from pipeline.platforms.url_canon import host_of
 
-from . import (derive, footprint_photos, link_cards, post_people, schema, vision, writes)
+from . import derive, image_reads, link_cards, post_people, schema, writes
 from .ingest_common import (BASIS_OBSERVED, BODY_COMPLETE, BODY_PARTIAL, StageTimer,
                             body_fields, changed_hash, store_atom)
 from .owed_links import owed_links
@@ -46,10 +46,10 @@ from .owed_links import owed_links
 _INGEST_WORKERS = int(os.environ.get("OPYT_INGEST_WORKERS", "20"))
 
 def _has_substantive_media(group: list[dict]) -> bool:
-    """Any of the author's own photos read as a document/chart (substance=True). A quoted image
-    does not count."""
+    """Any of the author's own photos carries a stored chart read (substance=True). A quoted
+    image does not count."""
     return any((m.get("media_read") or {}).get("substance")
-               for t in group for m in vision._photos(t))
+               for t in group for m in image_reads.photos(t))
 
 
 def _dedup_by_id(raw: list[dict]) -> list[dict]:
@@ -176,16 +176,15 @@ def group_atom(res: dict, owed: list[dict]) -> dict:
 
 
 class _GroupWriter:
-    """One stitched group's path to an atom — produce (pool thread: attach cached photo reads,
-    render, hash) → consume (serial: queue links, owe unread photos, hold the atom's write).
+    """One stitched group's path to an atom — produce (pool thread: attach stored photo reads,
+    render, hash) → consume (serial: queue links, hold the atom's write).
 
-    The seam every Oracle X render passes through (timeline pages, the tail queue, the photo
-    source), so a thread renders, and hashes, the same whichever writes it. Photos are never read
-    here; an unread one owes a `footprint_photos` row in the write's transaction.
+    The seam every Oracle X render passes through (timeline pages, the tail queue), so a thread
+    renders, and hashes, the same whichever writes it.
 
     Producers touch only per-group locals and the tallies under `lock`; the consumer alone owns
-    `conn` and the ledgers. `owed_convs` / `tails` are the walk's inputs; the tail queue
-    and the photo source force the decision instead. `tail_rules` is the thread lane's tail state
+    `conn` and the ledgers. `owed_convs` / `tails` are the walk's inputs; the tail queue forces
+    the decision instead. `tail_rules` is the thread lane's tail state
     (`oracles.sources.threads.tail_state`), handed in so this module never imports oracles."""
 
     def __init__(self, conn, *, img_cache: dict, seen: dict, timer: "StageTimer",
@@ -196,9 +195,8 @@ class _GroupWriter:
         self.img_cache, self.seen, self.timer = img_cache, seen, timer
         self.owed_convs, self.tails = owed_convs, tails or {}
         self.tail_rules = tail_rules
-        # The writes the consumer decided (tail state, an unchanged post's links, owed photos,
-        # the atom itself), by the atom each belongs to, made by `write` (all) or `write_one`
-        # (one atom's).
+        # The writes the consumer decided (tail state, an unchanged post's links, the atom
+        # itself), by the atom each belongs to, all made by `write`.
         self.local: dict[str, list[Callable[[], None]]] = {}
         self.lock = threading.Lock()
         self.added = self.skipped = self.failed = self.threads = 0   # consumer
@@ -209,7 +207,6 @@ class _GroupWriter:
         # unchanged post not in here gets its links queued without a rewrite. Consumer-only.
         self.links_known = _links_known(conn) if links_known is None else links_known
         self.owed_held = 0                     # producer-phase tally (many threads) → `lock`
-        self.photos_owed = 0                   # posts written without a photo's read
         self.cards = link_cards.load(conn)     # stored link cards, read-only on the producers
 
     def _owed_links(self, group: list[dict], post_atom_id: str) -> list[dict]:
@@ -219,7 +216,7 @@ class _GroupWriter:
         return owed_links(group, post_atom_id, own_hosts=self._own_hosts[handle])
 
     def produce(self, group: list[dict], *, atom_id: str | None = None, decision=None):
-        """Producer (pool thread): attach cached photo reads, read any X-Article body, render,
+        """Producer (pool thread): attach stored photo reads, read any X-Article body, render,
         hash. No conn writes. Returns a write-ready result (even for an unchanged group, whose links
         the consumer still queues), or None to skip.
 
@@ -255,13 +252,11 @@ class _GroupWriter:
             return {"mark_owed": True, "atom_id": atom_id, "tail": decision.tail,
                     "thread_root": conv, "thread_author": author, "group": group}
 
-        # Cached photo reads and stored link cards, put on each node in place (`description` for
-        # the render, `media_read` for `media_substance`, `link_cards` for the `## Links` entry).
-        # An unread photo is owed to the photo source.
+        # Stored photo reads and link cards, put on each node in place (`description` for the
+        # render, `media_read` for `media_substance`, `link_cards` for the `## Links` entry).
         for t in group:
-            vision.attach_cached(t, self.img_cache)
+            image_reads.attach_cached(t, self.img_cache)
             link_cards.attach(t, self.cards)
-        photos_owed = any(vision._photos_pending(t, self.img_cache) for t in group)
 
         # X-Article body is a field read: the walk asks for `withArticleRichContentState`. A
         # teaser node (no blocks) is truthy, so test for a body, and mark the atom partial.
@@ -294,7 +289,6 @@ class _GroupWriter:
         return {"group": group, "root": root, "root_id": root_id, "atom_id": atom_id,
                 "who_id": meta["who_id"], "meta": meta, "md": md, "is_thread": is_thread,
                 "article": article, "decided": decided,
-                "photos_owed": photos_owed,
                 "article_incomplete": article_incomplete, "tail": decision.tail,
                 "owes_tail": decision.owes, "thread_root": conv,
                 "thread_author": author, "thread_ids": ids, "handle": h}
@@ -314,7 +308,7 @@ class _GroupWriter:
 
     def _consume_body(self, res: dict) -> None:
         """Consumer (caller's thread, serial), the sole owner of the write path: works out the
-        group's owed links, holds the changed atom's write, and owes its unread photos."""
+        group's owed links and holds the changed atom's write."""
 
         timer = self.timer
         if res.get("mark_owed"):
@@ -351,9 +345,6 @@ class _GroupWriter:
         atom = group_atom(res, owed)
         aid, it, n = res["atom_id"], res["is_thread"], len(owed)
         self.submitted += 1
-        if res["photos_owed"]:
-            self._side(aid, partial(footprint_photos.owe, self.conn, aid, who_id, group))
-            self.photos_owed += 1
         # Bookkeeping rides on_written so the counters count durable atoms, not submitted ones.
         self._side(aid, partial(store_atom, self.conn, atom, res["md"],
                                 on_written=partial(self._mark_written, aid, atom["raw_hash"],
@@ -385,15 +376,6 @@ class _GroupWriter:
                     write()
         self.local = {}
 
-    def write_one(self, atom_id: str) -> None:
-        """One atom's share of `write`, in one transaction or in the caller's when one is open.
-        The photo source lands each post with its settle this way, so one post never waits on
-        another's."""
-        with self.timer.stage("consume"), self.timer.stage("write"), \
-                writes.write_tx(self.conn, site="x.footprint"):
-            for write in self.local.pop(atom_id, []):
-                write()
-
     def close(self) -> None:
         """Write whatever remains."""
         self.write()
@@ -403,8 +385,6 @@ class _GroupWriter:
         return {
             "added": self.added, "skipped": self.skipped,
             "failed": self.failed, "threads": self.threads,
-            # Posts written without a photo's read, which went to the photo source.
-            "photos_owed": self.photos_owed,
             # Link entries this run queued for the reference sources — what tells a caller the
             # queue has work. Captured links are counted by the queue, not here.
             "links_owed": self.links_queued,

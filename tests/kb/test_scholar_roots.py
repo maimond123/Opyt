@@ -13,6 +13,7 @@ import pytest
 from pipeline.platforms.papers import openalex
 from pipeline.kb import resolve, schema
 from pipeline.oracles import reference
+from pipeline.oracles import admit
 from pipeline.oracles import identify
 
 
@@ -36,7 +37,7 @@ def test_an_academic_identity_url_no_longer_mints_a_blog_entity(conn, monkeypatc
     record as if it were their archive."""
     monkeypatch.setattr(openalex.OpenAlexClient, "author_by_orcid", lambda self, o: _ARNOLD)
 
-    cid = identify.resolve_handle(conn, _ORCID)
+    cid = identify.mint(conn, _ORCID)
 
     assert cid == "openalex:A5043841592"
     assert not conn.execute("SELECT 1 FROM entities WHERE entity_id LIKE 'blog:%'").fetchone()
@@ -48,7 +49,7 @@ def test_an_orcid_resolves_to_the_id_that_has_a_works_feed(conn, monkeypatch):
     entity with a `scholar:` one for the same person."""
     monkeypatch.setattr(openalex.OpenAlexClient, "author_by_orcid", lambda self, o: _ARNOLD)
 
-    identify.resolve_handle(conn, _ORCID)
+    identify.mint(conn, _ORCID)
 
     row = schema.get_entity(conn, "openalex:A5043841592")
     assert row["name"] == "Frances H. Arnold"
@@ -61,7 +62,7 @@ def test_a_failed_orcid_lookup_refuses_rather_than_falling_back_to_a_blog(conn, 
         raise RuntimeError("openalex is down")
     monkeypatch.setattr(openalex.OpenAlexClient, "author_by_orcid", _boom)
 
-    assert identify.resolve_handle(conn, _ORCID) is None
+    assert identify.mint(conn, _ORCID) is None
     assert not conn.execute("SELECT 1 FROM entities").fetchone()
 
 
@@ -72,20 +73,22 @@ def test_a_semantic_scholar_author_page_is_refused_and_writes_nothing(conn):
     OpenAlex is what OPYT pulls papers through, and it subsumes Semantic Scholar as a works index
     (Karpathy 24/24 keyed papers present; Arnold 398/408, 9 of the 10 misses being Protein Data
     Bank depositions). So the root has to be an id OpenAlex is keyed by."""
-    assert identify.resolve_handle(
-        conn, "https://www.semanticscholar.org/author/F-Arnold/2081297") is None
+    out = admit.confirm(
+        conn, add_handles=["https://www.semanticscholar.org/author/F-Arnold/2081297"])
+    assert out["confirmed"] == [] and out["refused"]
     assert not conn.execute("SELECT 1 FROM entities").fetchone()
 
 
 def test_an_unpullable_registry_is_refused_without_a_network_call(conn, monkeypatch):
-    """`confirm(add_handles=[…])` reaches `_resolve_handle` without passing `_unsupported_root`,
-    so the refusal has to live here too. An unpullable prefix must not fall through to the ORCID
-    lookup: a refusal that depends on a network call failing is not one."""
+    """`confirm` refuses it before resolving (`reference.unsupported_root`). An unpullable prefix
+    must not fall through to the ORCID lookup: a refusal that depends on a network call failing
+    is not one."""
     monkeypatch.setattr(openalex.OpenAlexClient, "author_by_orcid",
                         lambda self, o: pytest.fail(f"no lookup should be made for {o!r}"))
 
-    assert identify.resolve_handle(
-        conn, "https://www.semanticscholar.org/author/F-Arnold/2081297") is None
+    out = admit.confirm(
+        conn, add_handles=["https://www.semanticscholar.org/author/F-Arnold/2081297"])
+    assert out["confirmed"] == [] and out["refused"]
 
 
 # ── the OpenAlex author URL ──────────────────────────────────────────────────────
@@ -99,7 +102,7 @@ def test_an_openalex_author_url_roots_on_the_id_it_carries(conn, monkeypatch):
                         lambda self, aid: {"id": f"https://openalex.org/{aid}",
                                            "display_name": "Andrej Karpathy", "works_count": 25})
 
-    cid = identify.resolve_handle(conn, "https://openalex.org/A5009290031")
+    cid = identify.mint(conn, "https://openalex.org/A5009290031")
 
     assert cid == "openalex:A5009290031"
     assert schema.get_entity(conn, cid)["name"] == "Andrej Karpathy"
@@ -113,7 +116,7 @@ def test_an_openalex_author_url_is_not_name_searched(conn, monkeypatch):
     monkeypatch.setattr(openalex.OpenAlexClient, "sources_by_name",
                         lambda self, n: pytest.fail("a pasted id must not be name-searched"))
 
-    assert identify.resolve_handle(conn, "https://openalex.org/A5009290031") \
+    assert identify.mint(conn, "https://openalex.org/A5009290031") \
         == "openalex:A5009290031"
 
 
@@ -135,7 +138,7 @@ def test_every_root_marked_pullable_actually_yields_a_pullable_pair(conn, monkey
 
     assert set(pullable) == set(_PULLABLE_SAMPLES), "a pullable prefix needs a sample URL here"
     for prefix in pullable:
-        cid = identify.resolve_handle(conn, _PULLABLE_SAMPLES[prefix])
+        cid = identify.mint(conn, _PULLABLE_SAMPLES[prefix])
         assert cid, prefix
         assert pairs.pair_from_member(schema.get_entity(conn, cid)) is not None, prefix
 

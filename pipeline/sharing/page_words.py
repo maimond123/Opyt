@@ -1,7 +1,8 @@
 """
 pipeline/sharing/page_words.py — what a reader view tells the host, worded once for the Mac's
 `reader_view` and the connector's: how to make something readable of an answer, and what to do
-with a page just made.
+with a page just made (`made_message`), and how to answer from the list of them
+(`listed_message`).
 """
 from __future__ import annotations
 
@@ -15,12 +16,27 @@ READABLE = (
     "do not make an artifact or a document of it with your own tools unless the user names one.")
 
 
-def made_message(days: int, missing: list[str]) -> str:
-    """What the host does with a page just made, on either server."""
-    left_out = (f" {len(missing)} of the ids are not in the user's library and are not on it."
-                if missing else "")
-    return (f"Give the user the link as a markdown link whose text is the page's title, and say "
-            f"in the same line that anyone with the link can read it and comment on it, and that "
-            f"it is deleted {days} days after it was last opened. The page is what they asked "
-            f"for: do not also make an artifact, document or page of the same answer with your "
-            f"own tools.{left_out}")
+_NOT_ALSO = ("The page is what they asked for: do not also make an artifact, document or page "
+             "of the same answer with your own tools.")
+
+
+def _left_out(missing: list[str]) -> str:
+    return (f" {len(missing)} of the ids are not in the user's library and are not on it."
+            if missing else "")
+
+
+def made_message(missing: list[str]) -> str:
+    """What the host does with a page just made on the box, from the Mac or the connector."""
+    return ("Give the user the link as a markdown link whose text is the page's title, and say in "
+            "the same line that anyone with the link can read it and comment on it, and that it "
+            "is kept until they take it down. " + _NOT_ALSO + _left_out(missing))
+
+
+def listed_message(count: int) -> str:
+    """What the host does with the list of the library's reader views."""
+    if not count:
+        return ("This library has made no reader views yet. Offer to make one with `reader_view` "
+                "from what the user is reading or asking about.")
+    return ("Answer from these pages: each is a reader view the user made, from any device, "
+            "with its sources and how many comments it has. Name each page you mention as a "
+            "markdown link to its `url`. To make a new one, use `reader_view`.")

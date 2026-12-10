@@ -27,11 +27,29 @@ def content_words(text: str) -> list[str]:
     return [t for t in _WORD.findall(text or "") if t.lower() not in _STOPWORDS]
 
 
+def _search_tokens(text: str) -> list[str]:
+    """The query's words as searched: the content words, or every word when the query has
+    nothing else."""
+    return content_words(text) or _WORD.findall(text or "")
+
+
+def query_words(text: str) -> list[str]:
+    """The words `fts_query` searches for, each once (case ignored, first spelling kept), in
+    query order. What a hit's `matched` is counted against."""
+    seen, out = set(), []
+    for t in _search_tokens(text):
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            out.append(t)
+    return out
+
+
 def fts_query(text: str) -> str:
     """Lenient FTS5 query: OR of quoted word tokens (safe from MATCH syntax), stopwords left out
-    unless the query has nothing else."""
-    toks = content_words(text) or _WORD.findall(text or "")
-    return " OR ".join(f'"{t}"' for t in toks) or '""'
+    unless the query has nothing else. BM25 ranks an item holding more of the words first, so
+    any-word matching costs a multi-word query little at the top: measured against requiring
+    every word, it ranked better on hosts' real queries, which are mostly lists of synonyms."""
+    return " OR ".join(f'"{t}"' for t in _search_tokens(text)) or '""'
 
 
 def fts_phrase(text: str) -> str:

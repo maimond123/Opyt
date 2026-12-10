@@ -8,7 +8,7 @@ from pipeline.kb import derive, schema
 
 
 # ── handle → who_id (the read-side lookup) ────────────────────────────────────
-# Not shared with `identify.resolve_handle`: that is a write path (pays twitterapi.io, mints
+# Not shared with `identify.mint`: that is a write path (pays twitterapi.io, mints
 # entity rows). This is read-only local SQL — a search must never cost money or invent an entity.
 
 # Entity-id namespaces (`derive.py` mints all of them); an id passes straight through.

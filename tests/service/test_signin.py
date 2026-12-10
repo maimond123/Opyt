@@ -27,7 +27,6 @@ from urllib.parse import parse_qs, urlparse
 
 import fastmcp
 import pytest
-from authlib.integrations.httpx_client import OAuthError
 from fastmcp.server.auth import cimd
 from fastmcp.server.auth.auth import AccessToken
 from fastmcp.server.auth.oauth_proxy import proxy
@@ -38,6 +37,13 @@ from mcp.server.auth.handlers import token as token_handler
 from starlette.testclient import TestClient
 
 from service import connector, db, google_signin, line
+
+# The error Google's refusal arrives as: FastMCP's upstream client's own by 4.2.7 (its refresh
+# answers `invalid_grant` only for that class), authlib's before; fastmcp 3 has no upstream client.
+try:
+    from fastmcp.server.auth.oauth_proxy.upstream import OAuthError
+except ImportError:
+    from authlib.integrations.base_client import OAuthError
 
 SUB = "google-123"
 SCOPES = ["openid"]

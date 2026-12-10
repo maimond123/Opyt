@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from pipeline.ingestion.utils import SyncAuthError, log
 from pipeline.platforms.browser import cookies as _bc
+import pipeline.platforms.x.query_ids as query_ids
 from pipeline.platforms.x.contracts import FALLBACK_BEARER, GRAPHQL_ROOT, XRequest, XResponse
 from pipeline.platforms.x.rate import XRateLimited
 
@@ -23,6 +24,10 @@ _SESSION_TIMEOUT_S = float(os.environ.get("OPYT_X_TIMEOUT_S") or 30)
 _RUNTIME_MAP_RE = re.compile(
     r'\.u=(?P<key>\w+)=>(?:""\+)?\(\(\{(?P<names>.*?)\}\)\[(?P=key)\]\|\|(?P=key)\)'
     r'\+"\."\+\(\{(?P<hashes>.*?)\}\)\[(?P=key)\]\+"a\.js"')
+
+
+# One operation's id, as X's bundles define it: `queryId:"…",operationName:"…"`.
+_OPERATION_ID_RE = re.compile(r'queryId:"([^"]+)",operationName:"([^"]+)"')
 
 
 def _runtime_chunks(html: str, base: str) -> dict[str, str]:
@@ -46,7 +51,9 @@ def discover_query_id(op: str, page_url: str, cookies: dict) -> str | None:
     """Fetch an authenticated X page and scan its entry and runtime bundles for an operation id.
 
     Operation-named chunks are scanned first; the remaining chunks are scanned in parallel as
-    a last resort because some operation ids live in unnamed shared chunks.
+    a last resort because some operation ids live in unnamed shared chunks. Every operation id
+    in the chunks fetched, not only `op`'s, is written to the store, so a later operation found
+    in the same chunks costs no scan.
     """
     try:
         # Optional transport: import-only callers do not require it.
@@ -54,7 +61,6 @@ def discover_query_id(op: str, page_url: str, cookies: dict) -> str | None:
     except ImportError:
         return None
 
-    pat = re.compile(r'queryId:"([^"]+)",operationName:"' + re.escape(op) + '"')
     base = "https://abs.twimg.com/responsive-web/client-web/"
     cookie_header = _bc.build_cookie_header(cookies)
 
@@ -70,19 +76,35 @@ def discover_query_id(op: str, page_url: str, cookies: dict) -> str | None:
         log(f"[x-graphql] {op} queryId discovery: page fetch failed: {e}")
         return None
 
+    found: dict[str, str] = {}
+    try:
+        return _scan_chunks(op, html, base, _get, found)
+    finally:
+        if found:
+            query_ids.qid_cache_put_all(found)
+
+
+def _operation_ids(js: str) -> dict[str, str]:
+    """Every operation name → id one bundle defines."""
+    return {name: qid for qid, name in _OPERATION_ID_RE.findall(js)}
+
+
+def _scan_chunks(op: str, html: str, base: str, get, found: dict[str, str]) -> str | None:
+    """Fetch chunks until one defines `op`, adding every id each fetched chunk defines to
+    `found`; `op`'s id, or None."""
     entry = dict.fromkeys(re.findall(
         r'https://abs\.twimg\.com/responsive-web/client-web[^"\']+?\.js', html))
     chunks: set[str] = set(entry)
     chunks.update(_runtime_chunk_urls(html, op, base))
     for url in list(entry)[:6]:
         try:
-            js = _get(url)
+            js = get(url)
         except Exception:
             continue
-        match = pat.search(js)
-        if match:
+        found.update(_operation_ids(js))
+        if op in found:
             log(f"[x-graphql] discovered {op} queryId in {url.split('/')[-1]}")
-            return match.group(1)
+            return found[op]
         for fragment in re.findall(
                 r'"((?:bundle|api|endpoints|[\w.\-]+)\.[0-9a-f]{6,}a?\.js)"', js):
             chunks.add(base + fragment.split("/")[-1])
@@ -92,36 +114,35 @@ def discover_query_id(op: str, page_url: str, cookies: dict) -> str | None:
     scanned = 0
     for url in ordered[:150]:
         try:
-            js = _get(url)
+            js = get(url)
         except Exception:
             continue
         scanned += 1
-        match = pat.search(js)
-        if match:
+        found.update(_operation_ids(js))
+        if op in found:
             log(f"[x-graphql] discovered {op} queryId in {url.split('/')[-1]} "
                 f"(after {scanned} chunks)")
-            return match.group(1)
+            return found[op]
 
     rest = [url for url in _runtime_chunks(html, base).values() if url not in set(ordered[:150])]
 
-    def _scan(url: str) -> str | None:
+    def _read(url: str) -> dict[str, str]:
         try:
-            match = pat.search(_get(url))
+            return _operation_ids(get(url))
         except Exception:
-            return None
-        return match.group(1) if match else None
+            return {}
 
     if rest:
         with ThreadPoolExecutor(max_workers=12) as pool:
-            futures = {pool.submit(_scan, url): url for url in rest}
+            futures = {pool.submit(_read, url): url for url in rest}
             for future in as_completed(futures):
-                query_id = future.result()
-                if query_id:
+                found.update(future.result())
+                if op in found:
                     for other in futures:
                         other.cancel()
                     log(f"[x-graphql] discovered {op} queryId in "
                         f"{futures[future].split('/')[-1]} (full chunk scan)")
-                    return query_id
+                    return found[op]
     log(f"[x-graphql] {op} queryId not found after scanning {scanned + len(rest)} chunk(s)")
     return None
 

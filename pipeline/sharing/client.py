@@ -115,7 +115,7 @@ def unlink(account: Account) -> dict:
 
 def make_page(account: Account, title: str | None, note: str | None, answer: str | None,
               items: list[dict]) -> dict:
-    """`POST /v1/pages`: a page of the answer and these items, `{id, path, days}`."""
+    """`POST /v1/pages`: a page of the answer and these items, `{id, path}`."""
     return _send("post", f"{account.url}/v1/pages", token=account.token,
                  json={"title": title, "note": note, "answer": answer, "items": items},
                  timeout=_PAGE_TIMEOUT)
@@ -125,6 +125,17 @@ def delete_page(account: Account, page_id: str) -> dict:
     """`POST /v1/pages/{id}/delete`: `{deleted}`, false when this token made no such page."""
     return _send("post", f"{account.url}/v1/pages/{page_id}/delete", token=account.token,
                  json={})
+
+
+def list_pages(account: Account) -> dict:
+    """`GET /v1/pages`: every page this library made, newest first, `{status, message, pages}`."""
+    return _send("get", f"{account.url}/v1/pages", token=account.token)
+
+
+def export_pages(account: Account) -> list[dict]:
+    """`GET /v1/pages/export`: every page this library made, whole, with every comment."""
+    return _send("get", f"{account.url}/v1/pages/export", token=account.token,
+                 timeout=_PAGE_TIMEOUT)["pages"]
 
 
 def line_next(account: Account, wait: int) -> dict:

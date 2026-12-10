@@ -5,7 +5,6 @@ import requests
 
 from pipeline.host_access import request
 from pipeline.kb import ingest_substack, schema
-from pipeline.kb.ingest_common import StageTimer
 from pipeline.platforms.substack import contracts as substack_contracts
 from pipeline.platforms.substack import http as substack_http
 from pipeline.platforms.substack import publication as substack_publication
@@ -61,7 +60,7 @@ class Substack(Adapter):
         result = ingest_substack.build_footprint_post(
             {"post": data, "full": full, "post_full": {**data, **full}, "atom_id": aid},
             publication_url=spec["url"], handle=spec.get("handle"), author_name=spec.get("author"),
-            who_id=spec["entity"], seen=seen, img_cache=ctx.cache["images"], timer=StageTimer())
+            who_id=spec["entity"], seen=seen, img_cache=ctx.cache["images"])
         if result["outcome"] != "ok":
             return result["outcome"]
         hold(result["atom"], result["md"])

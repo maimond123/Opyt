@@ -31,8 +31,8 @@ import argparse
 import json
 import sys
 
+from pages import store as pages
 from service import accounts, db, tokens, uploads
-from service.pages import store as pages
 
 # Every table with rows keyed by a library's routing key (`owner`), by the step that empties it.
 # `tests/service/test_deletion.py` fails when a table with an `owner` column is in none of these.
@@ -50,9 +50,9 @@ def delete_library(owner: str) -> dict:
     Raises `uploads.BadOwner` for a name that cannot be a library, before anything is written.
     Idempotent."""
     uploads.valid_owner(owner)
-    pages.delete_all(owner)
     conn = db.connect()
     try:
+        pages.delete_all(conn, owner)
         with conn:
             # Every token but the owner's: readers, and agents, which also act.
             readers = conn.execute("DELETE FROM tokens WHERE owner = ? AND role != 'owner'",

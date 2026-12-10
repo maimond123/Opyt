@@ -1,16 +1,14 @@
 """
 pipeline/kb/ingest_github.py — GitHub repos → artifact atoms.
 
-One repo→atom mapping (`_repo_atom`), for one repo somebody referenced (`github_atom_from_url`,
-entry_mode='author_referenced') and for the helpers the GitHub archive walk uses
-(`oracles/sources/archive/github.py`): `github_owner_repo`, `_github_owner`, `_pushed_at`.
+One repo→atom mapping (`_repo_atom`), for one repo somebody referenced, saved or searched
+(`github_atom_from_url`). OPYT does not walk an account's repos (ruled 2026-12-05).
 """
 
 from __future__ import annotations
 
 import re
 import sqlite3
-from datetime import datetime, timezone
 from functools import partial
 
 from pipeline.platforms.source_classify import GITHUB_RESERVED
@@ -64,7 +62,7 @@ def _fetch_repo(owner: str, name: str) -> dict | None:
         return gh_get(f"https://api.github.com/repos/{owner}/{name}")
     except GitHubRateLimited:
         # One repo with no coverage claim riding on it, so swallowing is safe and keeps a Hopper
-        # deposit from raising through MCP; the sweep below deliberately does not swallow.
+        # deposit from raising through MCP.
         return None
 
 
@@ -153,21 +151,3 @@ def github_atom_from_url(conn: sqlite3.Connection, url: str, *,
         log(f"[footprint] github atom from {url} skipped (fetch/write failed): {e}")
         return None
 
-
-# A fork's atom would carry the upstream's README under this person's who_id, so forks are
-# dropped (and counted), not ingested.
-
-
-def _pushed_at(repo: dict) -> datetime | None:
-    """This repo's `pushed_at` as an aware datetime, or None when it is absent or unparseable.
-
-    Read from the list response, so it costs no call. None means neither window gate fires, so an
-    undated repo is processed, never dropped."""
-    raw = (repo.get("pushed_at") or "").strip()
-    if not raw:
-        return None
-    try:
-        pushed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-    except (ValueError, TypeError):
-        return None
-    return pushed if pushed.tzinfo else pushed.replace(tzinfo=timezone.utc)

@@ -79,6 +79,34 @@ def test_aggregate_skeleton_counts_and_trust(kb_home):
     assert kb_entry.kb_aggregate()["total"] == 3
 
 
+
+def _store_by(conn, who: str, n: int, entry_mode: str) -> None:
+    for i in range(n):
+        snap = f"{who} {entry_mode} {i}"
+        store_atom(conn, dict(
+            atom_id=f"x:{who}:{entry_mode}:{i}", source_type="x", what_kind="opinion",
+            who_id=who, when_ts="2026-05-01", when_precision="day", about_entities=[],
+            source_url=f"https://e/{who}/{entry_mode}/{i}", raw_hash=snapshot_hash(snap),
+            description=snap, payload={}, entry_mode=entry_mode), snap)
+
+
+def test_a_linked_post_does_not_rank_its_author(kb_home):
+    """The posts a saved thread links to are stored as its evidence, but they never make their
+    author look like someone the user reads: 40 linked posts and 2 saves rank below 30 saves
+    (docs/plans/2026-12-07-linked-posts-dont-rank-authors.md). The library's size still counts
+    every atom."""
+    conn = schema.connect()
+    _store_by(conn, "x:user:linked", 2, "user-saved")
+    _store_by(conn, "x:user:linked", 40, "author_referenced")
+    _store_by(conn, "x:user:saved", 30, "user-saved")
+    conn.commit(); conn.close()
+    agg = kb_entry.kb_aggregate()
+    assert agg["top_entities"] == [{"who_id": "x:user:saved", "count": 30},
+                                   {"who_id": "x:user:linked", "count": 2}]
+    assert agg["total"] == 72
+    assert agg["by_source_type"] == {"x": 72}
+
+
 # ── who= : the handle path end to end ─────────────────────────────────────────
 
 def _cross_platform_person(conn):
@@ -147,9 +175,8 @@ def test_a_query_with_no_who_carries_no_resolution_key_at_all(kb_home):
 
 
 def test_aggregate_scopes_by_the_ids_search_resolved(kb_home):
-    """The two-call workflow that replaces `aggregate(who=...)`: search resolves the handle,
-    aggregate takes the ids. `aggregate` does not resolve handles, so there is exactly
-    one resolver reachable from the tool surface."""
+    """The ids search resolved scope a count to that person's atoms on every platform. A count
+    also takes `who` itself, through the same resolver (`tests/kb/test_search_count.py`)."""
     conn = schema.connect(); _seed(conn); _cross_platform_person(conn); conn.close()
 
     ids = kb_entry.run_kb_search("framework", who="@root",
@@ -223,16 +250,26 @@ def test_open_reads_a_records_full_text_and_stores_none_of_it(kb_home, monkeypat
     assert "FULL DOCUMENT" in kb_entry.kb_open(atom_id)["raw"]
 
 
-def test_a_long_paper_is_clipped_to_one_opens_budget(kb_home, monkeypatch):
-    from pipeline.kb import ingest_papers as ip, paper_text
+def test_a_long_paper_comes_in_parts_that_join_into_its_whole_text(kb_home, monkeypatch):
+    """No paper is clipped: its full text pages like any text, each part saying first that it is
+    one, and the parts join back into the whole (docs/plans/2026-12-07-answers-fit-the-client.md)."""
+    from pipeline import answer_size
+    from pipeline.kb import ingest_papers as ip
     conn = schema.connect()
     atom_id = _seed_abstract_only_paper(conn, monkeypatch)
     conn.close()
-    monkeypatch.setattr(paper_text, "BUDGET", 100)
     monkeypatch.setattr(ip, "resolve_fulltext", lambda paper: _BODY)
-    got = kb_entry.kb_open(atom_id)
-    assert got["body_state"] == "partial"
-    assert f"[First 100 of {len(_BODY):,} characters.]" in got["raw"]
+    whole = kb_entry.kb_open(atom_id, offset=None)
+    assert whole["body_state"] == "complete" and _BODY in whole["raw"]
+
+    monkeypatch.setattr(answer_size, "TEXT_PART", 300)
+    text, offset, parts = "", 0, 0
+    while offset is not None:
+        got = kb_entry.kb_open(atom_id, offset=offset)
+        assert list(got)[:2] == ["part", "body_state"] and got["body_state"] == "partial"
+        assert got["raw_chars"] == len(whole["raw"]) and got["raw_offset"] == offset
+        text, offset, parts = text + got["raw"], got["next_offset"], parts + 1
+    assert text == whole["raw"] and parts > 2
 
 
 def test_open_of_a_paper_with_no_reachable_pdf_still_answers(kb_home, monkeypatch):
@@ -267,9 +304,10 @@ def test_open_never_breaks_when_the_read_blows_up(kb_home, monkeypatch):
 
 
 def test_open_of_a_post_carries_the_papers_it_links(kb_home, monkeypatch):
-    """A post's paper links, records or lines, come back with their full text while the budget
-    lasts; a paper past it comes back with the id to open it by."""
-    from pipeline.kb import ingest_papers as ip, paper_text
+    """A post's paper links, records or lines, come back as the id to open each by, with no text
+    and no read: each paper's text comes from its own open, so the post's answer stays within one
+    client's limit (docs/plans/2026-12-07-answers-fit-the-client.md)."""
+    from pipeline.kb import ingest_papers as ip
     conn = schema.connect()
     _seed_abstract_only_paper(conn, monkeypatch)       # a record
     md = ("# An essay\n\nSee [ours](https://arxiv.org/abs/2401.99999), "
@@ -281,20 +319,24 @@ def test_open_of_a_post_carries_the_papers_it_links(kb_home, monkeypatch):
         "who_id": "blog:b.com", "source_url": "https://b.com/p", "raw_hash": raw_hash,
         "entry_mode": "oracle-footprint", "payload": {}}, md)
     conn.close()
-    monkeypatch.setattr(paper_text, "BUDGET", len(_BODY) + 10)
-    monkeypatch.setattr(ip, "resolve_fulltext", lambda paper: _BODY)
-    monkeypatch.setattr(ip, "paper_from_url", lambda url, **kw: {
-        "paperId": "arXiv:" + url.rsplit("/", 1)[1], "title": "Theirs", "url": url,
-        "externalIds": {"ArXiv": url.rsplit("/", 1)[1]}})
+    monkeypatch.setattr(ip, "resolve_fulltext",
+                        lambda paper: pytest.fail("a post's open reads no paper"))
+    offline = ip.paper_from_url
+
+    def lookup(url, **kw):
+        # An id read off the URL is offline (`enrich=False`); anything else asks a registry.
+        if kw.get("enrich", True):
+            pytest.fail("a post's open looks up no paper")
+        return offline(url, **kw)
+    monkeypatch.setattr(ip, "paper_from_url", lookup)
 
     papers = kb_entry.kb_open("blog:b.com/p")["papers"]
 
     assert [p["open_id"] for p in papers] == [
         "paper:arXiv:2401.99999", "paper:arXiv:2402.00002", "paper:arXiv:2403.00003"]
-    assert papers[0]["title"] == "A Paper Nobody Has Read Yet"
-    assert papers[0]["full_text"] == _BODY                             # the record, read in full
-    assert papers[1]["full_text"] is None and "budget" in papers[1]["note"]
-    assert papers[2]["full_text"] is None
+    assert papers[0]["title"] == "A Paper Nobody Has Read Yet"         # from the record
+    assert papers[1] == {"url": "https://arxiv.org/abs/2402.00002",
+                         "open_id": "paper:arXiv:2402.00002", "title": ""}
 
 
 def test_open_takes_the_id_of_a_paper_with_no_record(kb_home, monkeypatch):
@@ -323,3 +365,22 @@ def test_open_by_a_records_url_opens_the_record(kb_home, monkeypatch):
     conn.close()
     monkeypatch.setattr(ip, "resolve_fulltext", lambda paper: None)
     assert kb_entry.kb_open("https://arxiv.org/abs/2401.99999")["atom_id"] == atom_id
+
+
+def test_a_hits_author_who_writes_at_a_site_rides_search_and_the_site_opens(kb_home, monkeypatch):
+    """x:user:1 writes at a website OPYT keeps as a link: search names it beside the hit, and
+    `open` lists its posts live (2026-12-05)."""
+    from pipeline.kb import site_links
+    from pipeline.oracles import review_items
+    conn = schema.connect(); _seed(conn)
+    review_items.write_found(conn, "x:user:1", [
+        {"source_type": "blog", "url": "https://proofs.example", "kind": review_items.SITE,
+         "status": review_items.ADDED, "reasons": []}])
+    conn.commit(); conn.close()
+    out = kb_entry.run_kb_search("rollup proof", k=8)
+    assert out["writes_at"] == [{"who_name": "", "sites": ["https://proofs.example"]}]
+    assert "writes_at" not in kb_entry.run_kb_search("framework", tags=["ai-agents"], k=8)
+    monkeypatch.setattr(site_links.discover, "fetch_sitemap_urls", lambda url: [
+        {"url": "https://proofs.example/rollups-explained", "lastmod": "2026-01-02"}])
+    got = kb_entry.kb_open("proofs.example", query="rollups")
+    assert got["stored"] is False and "rollups-explained" in got["raw"]

@@ -41,7 +41,7 @@ def test_stats_reflects_usage(svc):
     svc.client.post(f"/v1/kb/{svc.owner}/search",
                     json={"query": "zzz-nothing-matches-this-zzz"},
                     headers=svc.reader_hdr)
-    svc.client.post(f"/v1/kb/{svc.owner}/aggregate", json={}, headers=svc.reader_hdr)
+    svc.client.post(f"/v1/kb/{svc.owner}/search", json={"count": True}, headers=svc.reader_hdr)
 
     after = svc.client.get("/v1/stats").json()
     assert after["reads_total"] == 3

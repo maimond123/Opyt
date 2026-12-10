@@ -25,7 +25,7 @@ If you shared your knowledge base, your install does two things without being as
 - **It asks the service whether a change is waiting for it.** Only when something can ask your
   library for one from the web: a Google account you connected, or an agent you gave a key.
   Then your install keeps one request open to the service while your computer is awake. When
-  you ask an assistant on the web to save a link, remove something, follow a topic or add a
+  you ask an assistant on the web to save a link, remove something or add a
   person, that request comes down, your own Opyt makes the change, and its answer goes back.
   With nothing connected, it asks once an hour whether that has changed, and nothing more.
 
@@ -66,8 +66,9 @@ invitation's row above) and `owner`. A row means that code buys an agent token; 
 buys a reader token.
 
 **`usage_daily` — how often a knowledge base was read.** `day` (`YYYY-MM-DD` — **deliberately a
-day, not a timestamp**), `owner`, `reader` (the reader's token hash), `tool` (`search`, `open`,
-`aggregate`, or `feed`), `n` (how many times, that day), `zero_results` (searches returning nothing).
+day, not a timestamp**), `owner`, `reader` (the reader's token hash), `tool` (`search`, `open` or
+`aggregate`, which is a counting search; rows from before 2026-12-06 may say `feed`, a read since
+deleted), `n` (how many times, that day), `zero_results` (searches returning nothing).
 An earlier version logged one row per request; every column was innocent and the *shape* was not —
 a full-resolution record of who read from whom and when is also the thing that gets breached or
 subpoenaed. Daily counts keep every metric and drop the trace.
@@ -93,15 +94,16 @@ share has ended and removes it. To have it removed sooner, email hello@useopyt.c
 `expires_at`. Deleted when the sign-in completes or fails, and replaced if it expires; it holds
 nothing once you are connected.
 
-**`pages` — reader views of sources, each kept until 90 days after it was last opened.** Only when you ask your assistant to open the
-sources an answer used in reader view. `id` (128 random bits: the page's link, and its only lock), `owner` (the
+**`pages` — reader views of sources, each kept until you take it down.** Only when you ask your
+assistant to open the sources an answer used in reader view, from your Mac or through the
+connector. Every few hours your Mac downloads a copy of all of yours, with their comments, into
+`~/.opyt/pages-backup.json`, so none is lost with this service. `id` (128 random bits: the page's link, and its only lock), `owner` (the
 routing key of the library that made it; only that library's token can take it down), `title` and
 `note` (what your assistant wrote at the top), `items` (the sources themselves, in full, as your
-library keeps them), `made`, `expires` (90 days after the page was last opened, so
-opening it pushes this out). A paper's PDF is fetched from where it is openly published and kept
-beside the page. Anyone holding the link can read the page. Nothing records who did: the time in
-`expires` is all a visit leaves. The page is deleted when it expires, or sooner when you take it
-down.
+library keeps them), `made`, `expires` (a copy of `made`, from when pages expired; nothing reads
+it). A paper's PDF is fetched from where it is openly published and kept
+beside the page. Anyone holding the link can read the page. Nothing records who did: a visit
+leaves nothing. The page is deleted when you take it down, or when you delete your library.
 
 **`page_comments` — what people write on a reader view.** Only when someone holding a reader
 view's link comments on it. `id`, `page_id` (the reader view it is on), `thread` (the comment it
@@ -109,17 +111,17 @@ answers; its own id when it starts a thread), `item` (which source on the page),
 and `suffix` (the passage commented on and a few words either side of it, copied from the source
 so the page can find the passage again), `name` (whatever the commenter typed: nobody signs in and
 nothing checks it), `body` (the comment), `made`, `key_sha256` (the hash of a key the commenter's
-browser holds, which is all that can delete the comment before its page goes). Anyone holding the
+browser holds, which is all that can delete the comment before its page is taken down). Anyone holding the
 link reads every comment on the page. Nothing else is kept about a commenter: no account, no
 address, nothing about their browser. A comment is deleted with its page, or sooner by the
 browser that posted it.
 
 **`line_calls` — a change you asked for from the web, until your computer has made it.** Only
-when you ask an assistant on the web to save a link, remove something, follow a topic or add a
+when you ask an assistant on the web to save a link, remove something or add a
 person. Your library lives on your computer, so the service holds the request until your own Opyt
 takes it, and then its outcome, so your assistant can tell you how it ended. `id` (128 random
-bits), `owner` (the routing key of your library), `tool` (which of the four), `args` (what you
-asked for and nothing else: the link, the topic's lists, the item's id or the person's handle),
+bits), `owner` (the routing key of your library), `tool` (which of the three), `args` (what you
+asked for and nothing else: the link, the item's id or the person's handle),
 `state` (`waiting`, `running`, `done` or `failed`), `answer` (what your Opyt answered: what was
 saved, removed or added, or why not), `asked`, `waited_until` and `taken` (when you asked, until
 when your assistant waited for the answer, and when your Opyt took it), `told` (whether the

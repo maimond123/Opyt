@@ -25,7 +25,7 @@ import pytest
 
 from opyt_core import credentials_registry as registry
 from opyt_core import keys as core_keys
-from pipeline import credentials, llm_client
+from pipeline import credentials
 
 
 # The exact literals that lived in the five hand-maintained lists, as of the commit before the
@@ -37,15 +37,14 @@ from pipeline import credentials, llm_client
 # never happen is one of these disappearing ACCIDENTALLY or pointing somewhere else.
 #
 # TWITTERAPI_KEY was once a fourth, and it left the floor deliberately. The provider it named
-# was removed outright and every X read moved to the user's own browser session. Re-adding it
-# here would make this test refuse a deletion it should be indifferent to.
-PRE_MIGRATION_ENV_VARS = {"OPENROUTER_API_KEY", "GITHUB_TOKEN", "S2_API_KEY"}
+# was removed outright and every X read moved to the user's own browser session. OPENROUTER_API_KEY
+# left the same way on 2026-12-05, when Opyt stopped calling any model. Re-adding either here
+# would make this test refuse a deletion it should be indifferent to.
+PRE_MIGRATION_ENV_VARS = {"GITHUB_TOKEN", "S2_API_KEY"}
 PRE_MIGRATION_SERVICES = {
-    "openrouter": "OPENROUTER_API_KEY",
     "github": "GITHUB_TOKEN",
     "semanticscholar": "S2_API_KEY",
 }
-PRE_MIGRATION_PROVIDER_ENV = {"openrouter": "OPENROUTER_API_KEY"}
 
 
 # ── Characterization: the derived views match what they replaced ─────────────────
@@ -69,13 +68,6 @@ class TestDerivedViewsMatchThePreMigrationLiterals:
         needing an edit — the property it protects is that none of these moved."""
         assert PRE_MIGRATION_SERVICES.items() <= registry.SERVICES.items()
 
-    def test_provider_env_map_is_unchanged(self):
-        """One entry: the direct Anthropic backend is retired.
-
-        Asserted as an exact dict on purpose: this fails if a provider is added to `_BACKENDS`
-        without a registry row carrying its `provider` field."""
-        assert registry.PROVIDER_ENV == PRE_MIGRATION_PROVIDER_ENV
-
 
 class TestTheOldRegistriesAreNowTheSameObject:
     """Identity, not equality. Equality would still pass if someone rebuilt a private copy from
@@ -83,9 +75,6 @@ class TestTheOldRegistriesAreNowTheSameObject:
 
     def test_credentials_services_is_the_registry_view(self):
         assert credentials.SERVICES is registry.SERVICES
-
-    def test_llm_client_provider_env_is_the_registry_view(self):
-        assert llm_client._PROVIDER_ENV is registry.PROVIDER_ENV
 
 
 # ── Row well-formedness ──────────────────────────────────────────────────────────

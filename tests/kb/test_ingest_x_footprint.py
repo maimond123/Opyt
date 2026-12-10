@@ -25,7 +25,7 @@ from pipeline.platforms.x import originals as x_originals
 from pipeline.platforms.x import profile as x_profile
 import pipeline.platforms.x.rate as x_rate
 from pipeline.kb import ingest_x_footprint as fp
-from pipeline.kb import footprint_photos, link_router, schema, writes
+from pipeline.kb import link_router, schema, writes
 from pipeline.oracles import windows
 from tests.kb.reference_support import Capture, drain
 from pipeline.oracles import roster
@@ -99,7 +99,6 @@ def test_retweets_dropped_and_dedup_by_id():
 @pytest.fixture()
 def conn(kb_home, tmp_path):
     c = schema.connect(tmp_path / "opyt.db")
-    footprint_photos.init_schema(c)       # a page owes its unread photos here
     yield c
     c.close()
 
@@ -451,7 +450,7 @@ def test_footprint_concurrent_single_writer(conn, monkeypatch):
     single-writer guarantee."""
     import threading
 
-    from pipeline.kb import vision
+    from pipeline.kb import image_reads
 
     _patch_fetch(monkeypatch, [_raw(str(i), text=f"{_LONG} number {i}") for i in range(1, 41)])
 
@@ -460,7 +459,7 @@ def test_footprint_concurrent_single_writer(conn, monkeypatch):
     def _attach(norm, cache):
         producer_threads.add(threading.get_ident())      # prove producers ran on >1 thread
         time.sleep(0.005)                                 # long enough for the pool to spread
-    monkeypatch.setattr(vision, "attach_cached", _attach)
+    monkeypatch.setattr(image_reads, "attach_cached", _attach)
 
     out = _sync(conn, handle="carol")
 
@@ -495,41 +494,16 @@ def test_a_short_post_is_kept(conn, monkeypatch):
     assert [e["url"] for e in _payload(conn, "xprofile:44")["links_owed"]] == ["https://cursor.com"]
 
 
-# ── photos are read on their own loop, never by a page ─────────
+# ── photos are saved, never read ─────────────────────────────────────────────
 #
-# A page renders the reads the image cache holds and owes the rest (`footprint_photos`) in its
-# own transaction; the Oracle photo source (`oracles/sources/x_photos.py`) reads them and
-# renders the post once more.
+# A post's photos are saved as their URLs under `## Media`, which the viewer shows. Nothing reads
+# them (2026-12-05); a chart read stored before then is still rendered (`kb/image_reads.py`).
 
 _CHART = "https://pbs.twimg.com/media/chart.jpg"
 
 
 def _chart_media():
     return [{"type": "photo", "media_url_https": _CHART}]
-
-
-def _reads(monkeypatch, read=lambda url: ("a bar chart of benchmark scores", "chart")):
-    """Stub the one image reader; `read` returns (text, kind, substance), or None for a failure.
-    Returns the urls it was asked for."""
-    from pipeline import chart_read
-    calls = []
-
-    def fake(url, context=""):
-        calls.append(url)
-        got = read(url)
-        return chart_read.MediaRead(*got) if got else None
-    monkeypatch.setattr(chart_read, "read_image", fake)
-    return calls
-
-
-def _photo_loop(conn):
-    from pipeline.oracles.sources.loops import x_photos_loop
-    roster.upsert_oracle(conn, "x:user:99", name="Carol")
-    return x_photos_loop(meter=lambda: None)
-
-
-def _owed_photos(conn):
-    return {r["atom_id"]: dict(r) for r in conn.execute("SELECT * FROM oracle_x_photos")}
 
 
 def _body(conn, atom_id):
@@ -541,242 +515,55 @@ def _version(conn, atom_id):
     return row[0] if row else None
 
 
-def test_a_page_reads_no_photo_and_owes_them_in_its_own_transaction(conn, monkeypatch):
+def test_an_oracle_posts_photo_is_saved_with_no_model_key(conn, monkeypatch):
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     _patch_fetch(monkeypatch, [_raw("7", text=_LONG, media=_chart_media())])
-    calls = _reads(monkeypatch)
-    kit = pages.PageKit()
 
-    page = pages.walk_page(conn, kit, user_id="99", handle="carol")
-    with pytest.raises(RuntimeError):
-        with writes.write_tx(conn, site="test.page"):
-            pages.write_page(page)
-            raise RuntimeError("the frontier write failed")
-    assert _version(conn, "xprofile:7") is None and _owed_photos(conn) == {}
-
-    page = pages.walk_page(conn, kit, user_id="99", handle="carol")
+    page = pages.walk_page(conn, pages.PageKit(), user_id="99", handle="carol")
     with writes.write_tx(conn, site="test.page"):
         pages.write_page(page)
-    assert calls == [], "a page never waits on a photo read"
-    assert page.summary["added"] == 1 and page.summary["photos_owed"] == 1
+
+    assert page.summary["added"] == 1 and "photos_owed" not in page.summary
+    assert f"![photo]({_CHART})" in _body(conn, "xprofile:7")
     assert "*Image:*" not in _body(conn, "xprofile:7")
-    owed = _owed_photos(conn)["xprofile:7"]
-    assert owed["who_id"] == "x:user:99" and owed["failures"] is None
-    assert [t["id"] for t in json.loads(owed["grp"])] == ["7"]
+    assert _payload(conn, "xprofile:7")["media_substance"] is False
 
 
-def test_a_photo_the_cache_holds_is_attached_at_page_time(conn, monkeypatch):
+def test_a_chart_read_stored_before_the_cut_is_attached_at_page_time(conn, monkeypatch):
     from opyt_core.paths import opyt_home
-    from pipeline import chart_read
-    from pipeline.image_cache import save_image_cache
-    save_image_cache(opyt_home(), {_CHART: chart_read.MediaRead(
-        "a bar chart of benchmark scores", "chart").to_cache()})
+    (opyt_home() / "image_descriptions.json").write_text(json.dumps(
+        {_CHART: {"text": "a bar chart of benchmark scores", "kind": "chart"}}))
     _patch_fetch(monkeypatch, [_raw("7", text="the data speaks for itself", media=_chart_media())])
-    calls = _reads(monkeypatch)
 
     out = _sync(conn, handle="carol")
+    first = _version(conn, "xprofile:7")
 
-    assert calls == [] and out["added"] == 1 and out["photos_owed"] == 0
+    assert out["added"] == 1
     assert "*Image:* a bar chart of benchmark scores" in _body(conn, "xprofile:7")
     assert _payload(conn, "xprofile:7")["media_substance"] is True
-    assert _owed_photos(conn) == {}
+    # The next walk over the same post renders the same read: nothing is rewritten.
+    assert _sync(conn, handle="carol")["skipped"] == 1
+    assert _version(conn, "xprofile:7") == first
 
 
-def test_the_photo_loop_reads_renders_and_rewrites_once(conn, monkeypatch):
-    _patch_fetch(monkeypatch, [_raw("7", text=_LONG, media=_chart_media())])
-    calls = _reads(monkeypatch)
-    _sync(conn, handle="carol")
-    first = _version(conn, "xprofile:7")
-    payload_keys = set(_payload(conn, "xprofile:7"))
-    loop = _photo_loop(conn)
-
-    assert loop.step(conn).result == "rewritten"
-    assert calls == [_CHART]
-    assert "*Image:* a bar chart of benchmark scores" in _body(conn, "xprofile:7")
-    assert _version(conn, "xprofile:7") == first + 1
-    assert _owed_photos(conn) == {}, "a settled row goes, with the posts it carried"
-    assert set(_payload(conn, "xprofile:7")) == payload_keys, "nothing new on atoms.payload"
-    assert isinstance(loop.step(conn), Wait)
-
-    # The next walk over the same post renders the read from the cache: nothing changes.
-    out = _sync(conn, handle="carol")
-    assert out["skipped"] == 1 and out["photos_owed"] == 0
-    assert _version(conn, "xprofile:7") == first + 1 and calls == [_CHART]
-
-
-def test_an_oracle_forgotten_while_its_photos_were_read_gets_nothing_written(conn, monkeypatch):
-    """The photo loop's write checks the roster in its own transaction.
-    A forget that lands while the photos are read refuses the write, uncharged."""
-    _patch_fetch(monkeypatch, [_raw("7", text=_LONG, media=_chart_media())])
-    _sync(conn, handle="carol")
-    first = _version(conn, "xprofile:7")
-    loop = _photo_loop(conn)
-
-    calls = _reads(monkeypatch)
-    from pipeline.kb import vision
-    real = vision.read_group_photos
-
-    def forget_during(groups, cache, **kw):
-        out = real(groups, cache, **kw)
-        conn.execute("DELETE FROM oracles")
-        conn.commit()
-        return out
-    monkeypatch.setattr(vision, "read_group_photos", forget_during)
-
-    assert loop.step(conn).result == "changed"
-    assert calls == [_CHART]
-    assert _version(conn, "xprofile:7") == first, "nothing lands after the forget"
-
-
-def _outer_sites(monkeypatch) -> list[str]:
-    """The site of every outermost `write_tx`, one per commit, in order."""
-    sites, begin = [], writes._begin
-
-    def counted(conn, site):
-        sites.append(site)
-        return begin(conn, site)
-    monkeypatch.setattr(writes, "_begin", counted)
-    return sites
-
-
-def test_the_photo_loop_lands_each_post_alone_and_a_changed_one_skips_only_itself(
-        conn, monkeypatch):
-    other = "https://pbs.twimg.com/media/other.jpg"
-    _patch_fetch(monkeypatch, [
-        _raw("7", text=_LONG, media=_chart_media()),
-        _raw("9", text=_LONG + " more", media=[{"type": "photo", "media_url_https": other}])])
-    _reads(monkeypatch)
-    _sync(conn, handle="carol")
-    first = _version(conn, "xprofile:7")
-    produce = fp._GroupWriter.produce
-
-    def produce_while_a_page_rewrites_9(self, group, **kw):
-        """A page rewrites post 9 while the unit renders it, before either post lands."""
-        res = produce(self, group, **kw)
-        if kw.get("atom_id") == "xprofile:9":
-            conn.execute("UPDATE atoms SET raw_hash='rewritten meanwhile' "
-                         "WHERE atom_id='xprofile:9'")
-            conn.commit()
-        return res
-    monkeypatch.setattr(fp._GroupWriter, "produce", produce_while_a_page_rewrites_9)
-    loop = _photo_loop(conn)
-    sites = _outer_sites(monkeypatch)
-
-    assert loop.step(conn).result == "rewritten"
-    assert sites.count("oracle_photos.write") == 2, "one transaction per post"
-    assert _version(conn, "xprofile:7") == first + 1
-    assert conn.execute("SELECT raw_hash FROM atoms WHERE atom_id='xprofile:9'").fetchone()[0] \
-        == "rewritten meanwhile", "the changed post is left alone"
-    assert set(_owed_photos(conn)) == {"xprofile:9"}, "and stays owed for the next unit"
-
-
-def test_a_page_still_commits_all_its_posts_in_one_transaction(conn, monkeypatch):
-    _patch_fetch(monkeypatch, [_raw("7", text=_LONG, media=_chart_media()),
-                               _raw("9", text=_LONG + " more", media=_chart_media())])
-    _reads(monkeypatch)
-    page = pages.walk_page(conn, pages.PageKit(), user_id="99", handle="carol")
-    sites = _outer_sites(monkeypatch)
-    with writes.write_tx(conn, site="test.page"):
-        pages.write_page(page)
-    assert sites == ["test.page"]
-    assert page.summary["added"] == 2 and set(_owed_photos(conn)) == {"xprofile:7", "xprofile:9"}
-
-
-def test_a_failed_read_stays_owed_and_retries_by_the_rules(conn, monkeypatch):
-    from pipeline.worker.quota_loop import retries
-    _patch_fetch(monkeypatch, [_raw("7", text=_LONG, media=_chart_media())])
-    _reads(monkeypatch, read=lambda url: None)
-    _sync(conn, handle="carol")
-    first = _version(conn, "xprofile:7")
-    loop = _photo_loop(conn)
-
-    assert loop.step(conn).result == "images_pending"
-    owed = _owed_photos(conn)["xprofile:7"]
-    assert owed["failures"] == 1 and owed["status"] == retries.BLIP and owed["retry_at"]
-    assert _version(conn, "xprofile:7") == first, "the post stays as the page wrote it"
-    assert isinstance(loop.step(conn), Wait), "not offered again before its retry"
-
-    conn.execute("UPDATE oracle_x_photos SET failures=?, retry_at=NULL",
-                 (retries.GIVE_UP_AFTER,))
-    conn.commit()
-    assert isinstance(loop.step(conn), Wait), "a given-up row is no longer read"
-
-
-def test_a_free_install_reads_no_photo_and_charges_nothing(conn, monkeypatch):
-    """With no model to read photos (a free install has no key) the loop offers nothing, so a
-    row is never charged toward giving up before a key arrives (a free home once failed
-    3,260 photo reads in 15 minutes)."""
-    _patch_fetch(monkeypatch, [_raw("8", text="look", media=_chart_media())])
-    calls = _reads(monkeypatch)
-    _sync(conn, handle="carol")
-    monkeypatch.delenv("OPENROUTER_API_KEY")
-    loop = _photo_loop(conn)
-
-    assert isinstance(loop.step(conn), Wait)
-    assert calls == [] and not _owed_photos(conn)["xprofile:8"]["failures"]
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-    assert loop.step(conn).result == "rewritten"
-
-
-def test_a_short_post_with_an_unread_photo_is_written_then_rendered_with_it(
-        conn, monkeypatch):
-    _patch_fetch(monkeypatch, [_raw("8", text="look", media=_chart_media())])
-    _reads(monkeypatch)
-    out = _sync(conn, handle="carol")
-    assert out["added"] == 1 and out["photos_owed"] == 1
-    assert "*Image:*" not in _body(conn, "xprofile:8")
-
-    assert _photo_loop(conn).step(conn).result == "rewritten"
-    assert _payload(conn, "xprofile:8")["media_substance"] is True
-    assert "*Image:* a bar chart of benchmark scores" in _body(conn, "xprofile:8")
-    assert _owed_photos(conn) == {}
-
-
-def test_a_short_post_whose_photo_is_not_a_chart_stays_as_written(conn, monkeypatch):
-    _patch_fetch(monkeypatch, [_raw("8", text="look", media=_chart_media())])
-    _reads(monkeypatch, read=lambda url: ("", "not_chart"))
-    _sync(conn, handle="carol")
-    first = _version(conn, "xprofile:8")
-
-    assert _photo_loop(conn).step(conn).result == "settled"
-    assert first is not None and _version(conn, "xprofile:8") == first
-    assert _owed_photos(conn) == {}
-
-
-@pytest.mark.parametrize("pending, tail_owed, stored, want", [
-    (True, False, True, "images_pending"),
-    (True, True, False, "images_pending"),
-    (False, True, True, "settled"),        # the tail lane renders the photos
-    (False, False, False, "settled"),      # forgotten, or never stored: nothing to render on
-    (False, False, True, "render"),
-])
-def test_what_a_post_comes_to_once_its_photos_were_tried(pending, tail_owed, stored, want):
-    from pipeline.oracles.sources import x_photos
-    assert x_photos.step(pending, tail_owed, stored) == want
-
-
-def test_a_thread_with_photos_is_rewritten_once_for_both(conn, monkeypatch):
-    """The tail lane waits on the owed photos; the photo loop only fills the cache for a thread
-    whose tail is owed, and the tail's rewrite renders them: one rewrite, not two."""
+def test_a_photo_row_an_older_version_left_owed_does_not_hold_a_thread_tail(conn, monkeypatch):
+    """`oracle_x_photos` stays in the store, inert: its owed rows once made the tail lane wait,
+    and nothing settles them now."""
     _patch_fetch(monkeypatch, [
         _raw("10", text="1/ agents compose tools", conv="10", media=_chart_media()),
         _raw("11", text="2/ into larger systems", conv="10", reply_to_uid="99")])
-    _reads(monkeypatch)
     _sync(conn, handle="carol")
-    first = _version(conn, "xprofile:10")
+    conn.execute("CREATE TABLE oracle_x_photos (atom_id TEXT PRIMARY KEY, who_id TEXT, grp TEXT, "
+                 "owed_at TEXT, status TEXT, failures INTEGER, retry_at TEXT, last_error TEXT)")
+    conn.execute("INSERT INTO oracle_x_photos(atom_id,who_id,grp,owed_at) "
+                 "VALUES('xprofile:10','x:user:99','[]','t')")
+    conn.commit()
     thread = _full_thread()
     thread[0]["extendedEntities"] = {"media": _chart_media()}
     calls = _tails_serve(monkeypatch, {"10": thread})
-    tails = _thread_loop(conn)
-    photos = _photo_loop(conn)
 
-    assert isinstance(tails.step(conn), Wait) and calls == [], "the tail waits for the photos"
-    assert photos.step(conn).result == "settled"
-    assert _version(conn, "xprofile:10") == first
-    assert tails.step(conn).result == "fetched"
-    assert "*Image:* a bar chart of benchmark scores" in _body(conn, "xprofile:10")
-    assert _version(conn, "xprofile:10") == first + 1
-    assert _owed_photos(conn) == {}
+    assert _thread_loop(conn).step(conn).result == "fetched" and calls
+    assert f"![photo]({_CHART})" in _body(conn, "xprofile:10")
 
 
 def test_quote_tweet_inner_post_is_extracted(conn, monkeypatch):

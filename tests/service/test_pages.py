@@ -1,5 +1,5 @@
-"""Pages of sources on the service: made through `/v1/pages`, read at `/p/{id}`, gone 90 days
-after they were last opened.
+"""Pages of sources on the service: made through `/v1/pages`, read at `/p/{id}`, kept until the
+library that made them takes them down.
 
 The service, its database and the routes are the real ones (`conftest.svc`). The network is the
 one stand-in: `pdfs.fetch` is replaced where a test needs a paper's PDF to arrive, and `pdfs`'s
@@ -15,7 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from service import db
-from service.pages import make, pdfs, store
+from pages import make, pdfs, store
+from service.pages import store as box_pages
 
 POST = {"atom_id": "x:1", "source_type": "x", "source_url": "https://x.com/alice/status/1",
         "raw": "---\nauthor: alice\n---\nrollups are cheap now", "payload": {}}
@@ -58,7 +59,6 @@ def pdf_arrives(monkeypatch):
 def test_a_page_is_served_at_its_link_and_tells_nobody_else(svc):
     page = made(svc, POST)
     assert page["path"] == f"/p/{page['id']}" and len(page["id"]) == 22
-    assert page["days"] == store.DAYS
     r = svc.client.get(page["path"])
     assert r.status_code == 200 and "rollups are cheap now" in r.text
     assert "<h1>Rollups</h1>" in r.text and "What changed" in r.text
@@ -88,51 +88,55 @@ def test_a_database_made_before_the_answer_gains_its_column(svc):
     assert "rollups are cheap now" in svc.client.get(page["path"]).text
 
 
-def test_an_unknown_link_and_a_malformed_one_get_the_expired_page(svc):
+def test_an_unknown_link_and_a_malformed_one_get_the_gone_page(svc):
     for path in ("/p/AAAAAAAAAAAAAAAAAAAAAA", "/p/x", "/p/" + "A" * 23, "/p/..service.db"):
         r = svc.client.get(path)
-        assert r.status_code == 404 and "This page has expired" in r.text, path
+        assert r.status_code == 404 and "This page is gone" in r.text, path
 
 
-def test_an_expired_page_is_gone_when_asked_for_and_its_row_with_it(svc, pdf_arrives):
-    page = make.create(svc.owner, [PAPER], "Old", None, None, time.time() - store.LIFETIME - 1)
-    assert store.pdf_path(page["id"], 1).exists()
+YEAR = 365 * 24 * 3600
+
+
+def test_a_page_nobody_opened_for_a_year_is_still_there_with_its_pdf(svc, pdf_arrives):
+    """Pages do not expire: one made a year ago and never opened reads as the day it was made."""
+    page = make.create(db.connect(), svc.owner, [PAPER], "Old", None, None, time.time() - YEAR, fetch_pdfs=True)
     r = svc.client.get(page["path"])
-    assert r.status_code == 404 and "This page has expired" in r.text
-    assert rows() == 0 and not store.pdf_path(page["id"], 1).parent.exists()
+    assert r.status_code == 200 and "We measure rollups." in r.text
+    assert svc.client.get(f"{page['path']}/pdf/1").status_code == 200
+    assert rows() == 1
 
 
-def test_opening_a_page_starts_its_days_again(svc):
-    """A page goes `LIFETIME` after it was last opened, not after it was made."""
-    now = time.time()
-    page = make.create(svc.owner, [POST], "Read lately", None, None, now - store.LIFETIME + 60)
-    assert svc.client.get(page["path"]).status_code == 200      # a minute before it would go
-    assert store.purge(now + store.LIFETIME - 60) == 0
-    assert store.purge(now + store.LIFETIME + 60) == 1
+def test_a_page_with_a_paper_loads_the_scripts_that_draw_it_from_the_box(svc, pdf_arrives):
+    page = make.create(db.connect(), svc.owner, [PAPER], "Paper", None, None, time.time(), fetch_pdfs=True)
+    assert "/p/assets/paper.mjs" in svc.client.get(page["path"]).text
+    for name in ("paper.mjs", "pdf.min.mjs", "pdf.worker.min.mjs"):
+        assert svc.client.get(f"/p/assets/{name}").status_code == 200
+    assert svc.client.get("/p/assets/page.css").status_code == 404
 
 
-def test_everything_that_states_the_lifetime_states_the_same_days():
-    """`store.DAYS` is the one number. A docstring and a web page cannot read it, so each place
-    that tells a user or a host how long a reader view lasts is checked against it here."""
+def test_nothing_promises_a_page_an_expiry():
+    """A reader view lasts until it is taken down. A docstring and a web page cannot read the
+    code, so each place that tells a user or a host how long one lasts is checked here."""
     root = Path(__file__).resolve().parents[2]
-    phrase = f"{store.DAYS} days after it was last opened"
     for path in ("mcp_server/page_tools.py", "service/connector.py", "TELEMETRY.md",
-                 "README.md", "plugin/README.md"):
-        assert phrase in " ".join(root.joinpath(path).read_text().split()), path
+                 "README.md", "plugin/README.md", "pages/render.py",
+                 "pipeline/sharing/page_words.py"):
+        text = " ".join(root.joinpath(path).read_text().split())
+        assert "after it was last opened" not in text and "90 days" not in text, path
 
 
-def test_the_nightly_purge_keeps_live_pages_and_clears_everything_else(svc, pdf_arrives):
+def test_the_nightly_purge_clears_only_folders_no_page_names(svc, pdf_arrives):
     now = time.time()
-    old = make.create(svc.owner, [PAPER], "Old", None, None, now - store.LIFETIME - 1)
-    live = make.create(svc.owner, [PAPER], "Live", None, None, now)
+    old = make.create(db.connect(), svc.owner, [PAPER], "Old", None, None, now - YEAR, fetch_pdfs=True)
+    live = make.create(db.connect(), svc.owner, [PAPER], "Live", None, None, now, fetch_pdfs=True)
     abandoned = store.pdf_path(store.new_id(), 1).parent   # a making that died before its row
     abandoned.mkdir(parents=True)
     os.utime(abandoned, (now - 7200, now - 7200))
     making = store.pdf_path(store.new_id(), 1).parent      # a making still running
     making.mkdir(parents=True)
-    assert store.purge(now) == 1
-    assert store.read(old["id"], now) is None and store.read(live["id"], now) is not None
-    assert store.pdf_path(live["id"], 1).exists() and not store.pdf_path(old["id"], 1).exists()
+    assert box_pages.purge(now) == 1
+    assert store.read(db.connect(), old["id"]) is not None and store.read(db.connect(), live["id"]) is not None
+    assert store.pdf_path(live["id"], 1).exists() and store.pdf_path(old["id"], 1).exists()
     assert not abandoned.exists() and making.exists()
 
 
@@ -141,7 +145,7 @@ def test_the_nightly_purge_keeps_live_pages_and_clears_everything_else(svc, pdf_
 def test_a_client_cannot_set_the_pdf_a_page_frames(svc, monkeypatch):
     monkeypatch.setattr(pdfs, "fetch", lambda url, dest: False)
     page = made(svc, {**PAPER, "pdf_url": "https://evil.test/x.pdf", "cite": "kept?"})
-    [item] = store.read(page["id"], time.time()).items
+    [item] = store.read(db.connect(), page["id"]).items
     assert "pdf_url" not in item and "cite" not in item and item["raw"] == PAPER["raw"]
 
 
@@ -152,9 +156,31 @@ def test_nothing_to_show_and_too_much_are_refused_before_anything_is_written(svc
     assert rows() == 0
 
 
+def test_a_page_from_a_mac_on_a13_which_sends_items_alone_is_made_and_called_sources(svc):
+    """docs/plans/2026-12-07-reader-view-title-and-summary-back.md: a Mac on 0.1.0a13 posts only
+    `items`. Its page is made, with no answer or note, under the plain title."""
+    r = svc.client.post("/v1/pages", headers=svc.owner_hdr, json={"items": [POST]})
+    assert r.status_code == 200, r.text
+    kept = store.read(db.connect(), r.json()["id"])
+    assert (kept.title, kept.note, kept.answer) == (make.DEFAULT_TITLE, None, None)
+    page = svc.client.get(r.json()["path"]).text
+    assert "<h1>Sources</h1>" in page and 'class="answer"' not in page
+
+
+def test_no_label_on_a_page_shows_an_entity_x_escaped(svc):
+    """A post stored before X descriptions were decoded (`derive.derive_x`) still holds `&gt;`:
+    its entry in the page's contents and in the listing reads `>`."""
+    old = {**POST, "description": "@alice (Alice) · firms are &gt;9 months behind &amp; more"}
+    page = svc.client.get(made(svc, old)["path"]).text
+    assert "firms are &gt;9 months behind &amp; more" in page      # `>` and `&`, escaped once
+    assert "&amp;gt;" not in page and "&amp;amp;" not in page
+    [listed] = svc.client.get("/v1/pages", headers=svc.owner_hdr).json()["pages"]
+    assert listed["sources"][0]["title"] == "alice: firms are >9 months behind & more"
+
+
 def test_a_page_with_no_title_is_called_sources(svc):
-    page = make.create(svc.owner, [POST], "  ", None, None, time.time())
-    assert store.read(page["id"], time.time()).title == make.DEFAULT_TITLE
+    page = make.create(db.connect(), svc.owner, [POST], "  ", None, None, time.time(), fetch_pdfs=True)
+    assert store.read(db.connect(), page["id"]).title == make.DEFAULT_TITLE
 
 
 # ── PDFs ──────────────────────────────────────────────────────────────────────────
@@ -184,7 +210,7 @@ def test_a_pdf_lost_from_disk_leaves_the_abstract_and_link(svc, pdf_arrives):
 
 
 def test_a_full_disk_fetches_no_pdf(svc, pdf_arrives, monkeypatch):
-    monkeypatch.setattr(store, "has_room", lambda: False)
+    monkeypatch.setattr(box_pages, "has_room", lambda: False)
     made(svc, PAPER)
     assert pdf_arrives == []
 
@@ -290,3 +316,43 @@ def test_only_the_library_that_made_a_page_takes_it_down(svc):
     assert svc.client.get(page["path"]).status_code == 200
     assert svc.client.post(delete, headers=svc.owner_hdr, json={}).json() == {"deleted": True}
     assert svc.client.get(page["path"]).status_code == 404
+
+
+# ── listed and exported, for the library that made them only ─────────────────────
+
+def _comment(svc, page: dict, body: str) -> None:
+    r = svc.client.post(f"{page['path']}/comments",
+                        json={"name": "Maya", "body": body, "item": 1})
+    assert r.status_code == 200, r.text
+
+
+def test_a_library_lists_its_own_pages_newest_first_with_their_sources_and_comments(svc, pdf_arrives):
+    first = made(svc, POST)
+    second = made(svc, PAPER, POST)
+    _comment(svc, second, "Read this.")
+    other = svc.client.post("/v1/register", json={}).json()
+    made(svc, POST, headers={"Authorization": f"Bearer {other['token']}"})
+
+    got = svc.client.get("/v1/pages", headers=svc.owner_hdr).json()
+    assert got["status"] == "listed"
+    assert [p["url"].rsplit("/", 1)[-1] for p in got["pages"]] == [second["id"], first["id"]]
+    newest = got["pages"][0]
+    assert newest["title"] == "Rollups" and newest["comments"] == 1
+    assert [s["kind"] for s in newest["sources"]] == ["paper", "x"]
+    assert newest["sources"][0]["title"] == "Cheap rollups"
+    assert newest["sources"][0]["url"] == "https://arxiv.org/abs/2401.00001"
+    assert svc.client.get("/v1/pages").status_code == 401
+
+
+def test_the_export_is_every_page_whole_with_every_comment_and_no_one_elses(svc, pdf_arrives):
+    page = made(svc, POST)
+    _comment(svc, page, "Hm.")
+    other = svc.client.post("/v1/register", json={}).json()
+    theirs = {"Authorization": f"Bearer {other['token']}"}
+    made(svc, PAPER, headers=theirs)
+
+    [got] = svc.client.get("/v1/pages/export", headers=svc.owner_hdr).json()["pages"]
+    assert got["id"] == page["id"] and got["items"][0]["raw"] == POST["raw"]
+    assert [c["body"] for c in got["comments"]] == ["Hm."]
+    [theirs_got] = svc.client.get("/v1/pages/export", headers=theirs).json()["pages"]
+    assert theirs_got["id"] != page["id"] and theirs_got["comments"] == []

@@ -48,7 +48,7 @@ def _accepted(kb: str, asked: str, res: dict) -> dict:
            "message": f"Search it with kb='{kb}'."}
     if kb != asked:
         out["renamed_from"] = asked
-        out["message"] += (f" '{asked}' was already another knowledge base on this install, "
+        out["message"] += (f" '{asked}' was already another library on this install, "
                            f"so this one is '{kb}' — tell the user that.")
     if res.get("notice"):
         out["service_notice"] = res["notice"]

@@ -85,7 +85,7 @@ def strip_arxiv_version(arxiv_id: str) -> str:
 
 
 def _phrase_terms(name: str) -> str:
-    """The name as one phrase, in the title or the abstract. A watch names one thing (a model, a
+    """The name as one phrase, in the title or the abstract. `look` names one thing (a model, a
     trial, a benchmark), and a phrase there is what keeps a quiet week from returning near-misses
     (measured)."""
     phrase = " ".join(re.sub(r'["\\()]', " ", name or "").split())

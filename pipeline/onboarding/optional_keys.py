@@ -15,6 +15,9 @@ user who has one sets it with `opyt-keys`.
   start='openalex'  a one-time key page on this machine (`opyt_core.key_page`), handed back as
                     a link; the same word again collects the key and checks it against OpenAlex
                     before it is stored, because a key it does not know fails every later call.
+                    Stored, it ends a spent free allowance's refusal at once: the breaker forgets
+                    it, the scrapers are woken, and the host is told to run the refused search
+                    again.
 """
 from __future__ import annotations
 
@@ -27,6 +30,10 @@ from opyt_core.credentials_registry import by_service
 from opyt_core.paths import opyt_path
 from pipeline.credentials import get_credential
 from pipeline.kb import schema
+from pipeline.platforms.github import search as github_search
+from pipeline.platforms.papers import openalex
+from pipeline.worker import job_queue
+from pipeline.worker.registry import SCRAPERS
 
 STARTS = ("github", "openalex")
 # The keys the question offers, in the order it names them.
@@ -152,6 +159,12 @@ def _github(phase: str) -> dict:
     got = github_device.finish() if github_device.pending() else github_device.begin()
     status = got["status"]
     if status == "stored":
+        if github_search.forget_refusal():
+            # The spent search limit a search was refused on was the one without a sign-in.
+            return {"status": "ok", "phase": phase, "step": "github",
+                    "message": ("GitHub is connected, so the spent search limit no longer "
+                                "applies. Say so in one short sentence, then run again now the "
+                                "search GitHub refused: it goes out signed in.")}
         return {"status": "ok", "phase": phase, "step": "github",
                 "message": "GitHub is connected. Say so in one short sentence."}
     if status == "unavailable":
@@ -194,6 +207,17 @@ def _key_page(service: str, phase: str) -> dict:
                 "message": (f"{name} {why}, so it was NOT stored. Say so in one sentence; "
                             f"`onboard(start='{service}')` gives a fresh page.")}
     keys.set_key(cred.env, key)
+    if service == "openalex" and openalex.OpenAlexClient().forget_refusal():
+        # The spent free allowance no longer applies: the next request goes out with the key, so
+        # the papers paused on it are asked for now. The refusal it forgot may have been the
+        # background pull's alone, so a search is rerun only if this conversation had one refused.
+        job_queue.request_now(SCRAPERS)
+        return {"status": "ok", "phase": phase, "step": service,
+                "message": (f"The {name} key is stored on this machine, so the spent free "
+                            "allowance no longer applies and the papers waiting on it come in "
+                            "now. Say so in one short sentence. Only if OpenAlex refused a "
+                            "search earlier in this conversation, run that search again now: it "
+                            "goes out with the key.")}
     return {"status": "ok", "phase": phase, "step": service,
             "message": f"The {name} key is stored on this machine. Say so in one short sentence."}
 

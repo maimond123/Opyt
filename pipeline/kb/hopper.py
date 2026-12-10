@@ -2,17 +2,18 @@
 pipeline/kb/hopper.py — one deposit surface: route a URL (paper, GitHub repo, Substack post,
 article, X post) to the adapter that handles it, producing one atom.
 
-Hopper may create an entity but never an Oracle; `add_oracle` is the human gate for that. Every
-atom is stamped `entry_mode='user-saved'`, like a bookmark. Preview, then confirm: a wrong route
+Hopper may create an entity but never an Oracle; `oracle` confirm is the human gate for that. Every
+atom it writes is stamped `entry_mode='user-saved'`, like a bookmark; an atom already stored keeps
+the mode it was stored under, and the answer says which. Preview, then confirm: a wrong route
 is silent, so the default call writes nothing and reports where the thing is headed.
 """
 
 from __future__ import annotations
 
-from pipeline.kb.schema import stored_atom_id
 import sqlite3
 
-from . import ingest_common
+from pipeline.kb.schema import stored_atom_id
+
 from . import link_mint, link_router
 from ..platforms import url_canon
 
@@ -25,6 +26,23 @@ _WHY_BASIS = {
                "as that paper's page. Not derivable from the url alone"),
     "fallback": "nothing matched, so it is treated as a plain article",
 }
+
+
+# An item stored before topics were retired, as one of their finds: it stays outside search, and
+# saving it again changes nothing (ruled 2026-12-07).
+_TOPIC_FIND = ("already in the library, as a find from a topic the user once followed, not as "
+               "something they saved. Search does not reach topic finds, so it stays out of "
+               "search results; `open` still reads it by its id. Saving it again changes nothing.")
+
+
+def _as_stored(conn: sqlite3.Connection, out: dict) -> dict:
+    """`out` for an atom the store already holds: its `entry_mode` is the one it was stored under,
+    and a topic find says what that means."""
+    row = conn.execute("SELECT entry_mode FROM atoms WHERE atom_id = ?",
+                       (out["atom_id"],)).fetchone()
+    mode = row[0] if row else out["entry_mode"]
+    told = {"note": _TOPIC_FIND} if mode == "frontier" else {}
+    return {**out, "entry_mode": mode, **told}
 
 
 def _thin_metadata_warning(conn: sqlite3.Connection, atom_id: str | None) -> str | None:
@@ -123,8 +141,8 @@ def preview(conn: sqlite3.Connection, reference: str, *, kind_hint: str | None =
         out["note"] = ("the github atom id uses the API's canonical owner casing, so this id is a "
                        "best guess from the URL; a casing mismatch causes one re-fetch, not a twin.")
     if present:
-        out["note"] = "already in the knowledge base — a confirm would be a no-op."
-        return out
+        out["note"] = "already in the library — a confirm would be a no-op."
+        return _as_stored(conn, out)
     if kind == "x" and enrich:
         card, problem = _x_preview_card(ref)
         if card:
@@ -159,11 +177,10 @@ def save(conn: sqlite3.Connection, reference: str, *, kind_hint: str | None = No
     if not confirm:
         return {**pre, "status": "preview", "next": "call again with confirm=True to store it."}
     if pre["already_present"]:
-        # A shortcut, not the guarantee: every adapter re-checks. `promote_atom` makes the
-        # returned `entry_mode` true for an atom another lane stored first.
-        ingest_common.promote_atom(conn, pre["atom_id"], "user-saved")
-        return {"status": "already_present", "kind": pre["kind"], "atom_id": pre["atom_id"],
-                "entry_mode": "user-saved", "reference": pre["reference"]}
+        # A shortcut, not the guarantee: every adapter re-checks.
+        return _as_stored(conn, {"status": "already_present", "kind": pre["kind"],
+                                 "atom_id": pre["atom_id"], "entry_mode": "user-saved",
+                                 "reference": pre["reference"]})
 
     ref, kind = pre["reference"], pre["kind"]
     if kind == "article":
@@ -180,6 +197,8 @@ def save(conn: sqlite3.Connection, reference: str, *, kind_hint: str | None = No
 
     out = {"status": {"present": "already_present"}.get(status, status),
            "kind": kind, "atom_id": atom_id, "entry_mode": "user-saved", "reference": ref}
+    if out["status"] == "already_present" and atom_id:
+        out = _as_stored(conn, out)
     if out["status"] == "blocked":
         out["detail"] = ("the host served a bot-check or challenge page instead of the article. "
                          "Nothing was stored; it is worth retrying later.")

@@ -1,5 +1,6 @@
 """
-pipeline/kb/link_discovery.py — blog/website URL discovery: the baseline plus the owned hub links.
+pipeline/kb/link_discovery.py — which links the blog walk keeps: the baseline plus the owned hub
+links. The walk (`oracles/sources/archive/blog.py`) does the reads.
 
 The baseline (sitemap ∪ rss) is kept; discovery may only add to it. Hub links (homepage + index
 pages, one hop deep into owned index-shaped pages) drop the baseline, hub pages, cross-host
@@ -10,8 +11,6 @@ owned link it cannot reject is kept. A model triaging those kept 57 of 63.
 
 Ownership guard: a hub link is kept only if it is on the origin host (or a subdomain) or carries
 one of the author's identity tokens, since everything kept is attributed to the author.
-
-Fail-safe: a hub-harvest failure leaves the baseline only.
 """
 
 from __future__ import annotations
@@ -142,55 +141,6 @@ def _pick_index_pages(seed_urls: list[str], origin_host: str, exclude_keys: set[
         seen.add(key)
         picked.append(url)
     return picked
-
-
-def discover_candidate_urls(base: str, *,
-                            author_name: str | None = None,
-                            ) -> list[dict]:
-    """Union discovery: the sitemap/rss baseline plus hub-harvested, post-shaped extras.
-
-    Returns entries ``{url, lastmod, via, source}`` where ``source`` is ``sitemap`` (baseline,
-    ``via=None``) or ``hub``; ``via`` is the hub page the link was found on."""
-    from pipeline.platforms.web.discover import (fetch_sitemap_urls, harvest_hub_links,
-                                                 harvest_links_from)
-
-    base = (base or "").rstrip("/")
-
-    baseline = fetch_sitemap_urls(base)
-    for e in baseline:                            # tag provenance; the baseline is always kept
-        e.setdefault("via", None)
-        e.setdefault("source", "sitemap")
-
-    baseline_keys = {canon_post_url(e["url"]) for e in baseline}
-    baseline_paths = {_path_key(e["url"]) for e in baseline}   # host-independent, for mirror dedup
-    hub_keys = hub_page_keys(base)
-    origin_host = host_of(base)
-    tokens = identity_tokens.tokens_for(base, author_name)
-
-    try:
-        hub_links = harvest_hub_links(base)
-    except Exception as e:                        # any hub-harvest bug → baseline survives untouched
-        log(f"[link_discovery] hub-harvest failed ({type(e).__name__}: {e}); baseline only")
-        hub_links = []
-
-    # ── depth-1 second level ─────────────────────────────────────────────────────────────────
-    # Some sites list posts one hop below an index page nothing else reaches (/writings →
-    # /writings/{slug}). Owned index pages are crawled one hop deeper; their links join hub_links.
-    seed_pages = [e["url"] for e in baseline] + [l.get("url", "") for l in hub_links]
-    index_pages = _pick_index_pages(seed_pages, origin_host, hub_keys)
-    if index_pages:
-        hub_keys = hub_keys | {canon_post_url(u) for u in index_pages}  # index ≠ a post
-        try:
-            level2 = harvest_links_from(index_pages)
-        except Exception as e:                    # level-2 crash → level-1 candidates untouched
-            log(f"[link_discovery] level-2 crawl failed ({type(e).__name__}: {e}); level-1 only")
-            level2 = []
-        if level2:
-            hub_links = list(hub_links) + level2
-            log(f"[link_discovery] level-2: {len(index_pages)} index page(s) → {len(level2)} link(s)")
-
-    return baseline + select_hub_urls(base, baseline, hub_links, index_pages,
-                                      author_name=author_name)
 
 
 def select_hub_urls(base, baseline, hub_links, index_pages, *, author_name=None):

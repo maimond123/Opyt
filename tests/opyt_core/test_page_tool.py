@@ -1,9 +1,11 @@
-"""`reader_view` on the local server: the items an answer cited, read from this library and made into a
-page by the real service in-process (`conftest.publisher`; only the socket is shimmed).
+"""`reader_view` and `reader_views` on the local server: the items an answer cited, read from this
+library and made into a page by the real service in-process (`conftest.publisher`; only the socket
+is shimmed), and the list of them; and the `pages` rail's copy of them on the Mac.
 
 What has to hold: the page shows the items as the store keeps them, in the order given; an install
 that never shared registers once and holds its token aside, so making a page never makes the
-publishing pass upload the library; and every failure is a sentence.
+publishing pass upload the library; the Mac lists and keeps a copy of every page with its comments,
+and a copy that fails leaves the last one; and every failure is a sentence.
 """
 from __future__ import annotations
 
@@ -12,8 +14,11 @@ from types import SimpleNamespace
 import pytest
 
 from mcp_server.page_tools import register_page_tools
+import json
+
 from opyt_core import keys
-from pipeline.sharing import account, client, publishing
+from opyt_core.paths import opyt_path
+from pipeline.sharing import account, client, page_snapshot, publishing
 from tests.opyt_core.conftest import URL
 
 
@@ -32,6 +37,7 @@ def _tools():
 
 
 reader_view = _tools().reader_view
+reader_views = _tools().reader_views
 
 
 def _read(publisher, url: str):
@@ -44,7 +50,7 @@ def test_a_page_shows_the_cited_items_in_order(publisher):
                note="What the user asked", answer="Agents settle on **rollups**.")
     assert got["status"] == "made" and got["url"].startswith(f"{URL}/p/")
     assert got["missing"] == ["nope:1"] and "1 of the ids" in got["message"]
-    assert "deleted 90 days after it was last opened" in got["message"]
+    assert "kept until they take it down" in got["message"]
     html = _read(publisher, got["url"]).text
     assert "<h1>Agents and rollups</h1>" in html and "What the user asked" in html
     assert "<strong>rollups</strong>" in html
@@ -96,3 +102,34 @@ def test_an_unreachable_service_is_a_sentence(publisher, monkeypatch):
 @pytest.mark.parametrize("ids", [None, []])
 def test_no_ids_is_no_page(publisher, ids):
     assert reader_view(atom_ids=ids, title="a")["status"] == "not_found"
+
+
+def test_the_mac_lists_its_pages_and_keeps_a_copy_with_their_comments(publisher, monkeypatch):
+    # The box writes its links under its own address, which its env names (`owner_tools`).
+    monkeypatch.setenv("OPYT_SERVICE_BASE_URL", URL)
+    got = reader_view(atom_ids=["x:1"], title="Rollups")
+    path = got["url"].removeprefix(URL)
+    with publisher.on_service():
+        r = publisher.svc.client.post(f"{path}/comments",
+                                      json={"name": "Maya", "body": "Hm.", "item": 1})
+    assert r.status_code == 200, r.text
+    listed = reader_views()
+    assert listed["status"] == "listed"
+    assert [(p["url"], p["comments"]) for p in listed["pages"]] == [(got["url"], 1)]
+
+    assert page_snapshot.run()["status"] == "ok"
+    [kept] = json.loads(opyt_path(page_snapshot.BACKUP).read_text())["pages"]
+    assert kept["title"] == "Rollups" and [c["body"] for c in kept["comments"]] == ["Hm."]
+
+
+def test_a_copy_that_fails_keeps_the_last_one(publisher, monkeypatch):
+    reader_view(atom_ids=["x:1"], title="Rollups")
+    assert page_snapshot.run()["status"] == "ok"
+    before = opyt_path(page_snapshot.BACKUP).read_text()
+
+    def down(acct):
+        raise client.Failed("unreachable", "could not reach the service")
+    monkeypatch.setattr(client, "export_pages", down)
+    got = page_snapshot.run()
+    assert got["status"] == "error" and "not copied" in got["message"]
+    assert opyt_path(page_snapshot.BACKUP).read_text() == before

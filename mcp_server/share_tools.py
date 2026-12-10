@@ -21,17 +21,17 @@ from pipeline.sharing import unshare as unshare_flow
 
 def register_share_tools(mcp) -> None:
 
-    @mcp.tool(annotations={"title": "Share the knowledge base", "readOnlyHint": False,
+    @mcp.tool(annotations={"title": "Invite someone to your library", "readOnlyHint": False,
                            "destructiveHint": False, "openWorldHint": True})
     def share(confirm: bool = False, as_name: str | None = None,
               for_whom: str | None = None, refresh: bool = False, to: str = "person") -> dict:
-        """SHARE this knowledge base: with someone else, with an agent the user runs, or with
+        """SHARE this library: with someone else, with an agent the user runs, or with
         the user's own claude.ai or ChatGPT. This is the one tool for every way of reaching the
         library from outside this computer.
 
         WHO IT IS FOR decides what happens, so find out before confirming (`to`):
           • to="person" (the default) → a link for SOMEONE ELSE, who can read the library and
-            change nothing. Reach for it when the user says share my KB / send my knowledge base
+            change nothing. Reach for it when the user says share my library / send my library
             to X / let X search what I've read. The person pastes the link into Opyt on their
             own computer, or into claude.ai or ChatGPT with the Opyt connector added, where they
             need nothing installed.
@@ -47,14 +47,14 @@ def register_share_tools(mcp) -> None:
             whether an export has landed, and that is the only thing it sends. It
             reports WHAT would be shared — how many atoms, from which sources and authors, over
             what date span — and what sharing means. READ THAT BACK to the user before confirming.
-            Sharing is the WHOLE knowledge base, standing, not a slice and not a snapshot: there
+            Sharing is the WHOLE library, standing, not a slice and not a snapshot: there
             is no way to share part of it, anyone given a link keeps access until it is revoked,
             and the copy updates itself every hour while this Mac is awake.
           • confirm=True → registers this install with the service if it is not registered yet,
             starts the first upload, mints a one-time invite, and returns the link.
 
         Skip straight to confirm=True only when the user has already said yes to sharing THIS
-        knowledge base, having been told what is in it.
+        library, having been told what is in it.
 
         The first share uploads the whole corpus, which runs in the background and usually takes a
         minute or two. The link works immediately: a reader who accepts inside that window is
@@ -87,7 +87,7 @@ def register_share_tools(mcp) -> None:
         Args:
             confirm: False (default) = preview only, nothing written or sent; True = register,
                 publish and mint the invite.
-            as_name: what to call this knowledge base's owner. This is what every recipient's
+            as_name: what to call this library's owner. This is what every recipient's
                 install suggests as the name they search under, so use the user's own name or
                 handle. Required on the FIRST share; ignored afterwards, because the name is
                 already registered.
@@ -109,14 +109,14 @@ def register_share_tools(mcp) -> None:
             return share_flow.refresh()
         return share_flow.run(confirm, as_name, for_whom, to)
 
-    @mcp.tool(annotations={"title": "Accept a shared knowledge base", "readOnlyHint": False,
+    @mcp.tool(annotations={"title": "Accept a shared library", "readOnlyHint": False,
                            "destructiveHint": False, "openWorldHint": True})
     def accept(invite: str, name: str | None = None) -> dict:
-        """ACCEPT an invitation to search somebody else's knowledge base.
+        """ACCEPT an invitation to search somebody else's library.
 
         Reach for this the moment the user pastes an Opyt invite link or a grant code, or says
-        someone shared their knowledge base with them. One call and it is done: from then on the
-        search / open / aggregate tools take `kb='<name>'` and read that person's corpus, with
+        someone shared their library with them. One call and it is done: from then on the
+        search and open tools take `kb='<name>'` and read that person's corpus, with
         every result attributed to them.
 
         SINGLE-PHASE on purpose — there is no preview. A grant code buys exactly one reader token
@@ -127,7 +127,7 @@ def register_share_tools(mcp) -> None:
 
         Args:
             invite: the invite link or grant code.
-            name: OPTIONAL — what `kb=` should call this knowledge base locally. Leave it out and
+            name: OPTIONAL — what `kb=` should call this library locally. Leave it out and
                 the owner's own name is used. Pass one only if the user asks for a specific name.
 
         Returns {status, kb, owner, message}. `kb` is the name to pass as `kb=` — use THAT string,
@@ -148,26 +148,26 @@ def register_share_tools(mcp) -> None:
             its name; lists mark it with `agent`. `reader="google"` disconnects the user's own
             claude.ai and ChatGPT (their Google account) and nobody else.
           • `reader` omitted → DELETES, for good, everything Opyt's server holds for this
-            knowledge base: the served copy, every reader and every invite ever sent, the count
+            library: the served copy, every reader and every invite ever sent, the count
             of its reads, and its link to the user's Google account, so claude.ai and ChatGPT
-            can no longer read it. Sharing or connecting Google again starts over. The knowledge
-            base on this computer is not touched.
+            can no longer read it. Sharing or connecting Google again starts over. The library
+            on this computer is not touched.
 
         So when the user names a person — "stop sharing with <name>", "cut <name> off" —
         `reader` is REQUIRED. Omitting it there does something much larger than what was asked,
         and the preview is where you catch that: it always says which of the two scopes it is
         about, in its first sentence.
 
-        Reach for the whole-knowledge-base form when the user says stop sharing / unshare / take
-        my knowledge base down / revoke everyone / delete my library from Opyt's server. That
-        form is one act and not two, because a person who says "stop sharing my KB" means both
+        Reach for the whole-library form when the user says stop sharing / unshare / take
+        my library down / revoke everyone / delete my library from Opyt's server. That
+        form is one act and not two, because a person who says "stop sharing my library" means both
         halves and will not say it twice.
 
         TWO-PHASE either way:
           • confirm=False (the default) → a PREVIEW of exactly what that scope would do. Nothing
             is changed.
           • confirm=True → does it. Access ends on that reader's very next request; there is no
-            refresh cycle and no window. For the whole knowledge base, call it only after the
+            refresh cycle and no window. For the whole library, call it only after the
             user has said yes to the preview's `consent`, read back to them: it deletes their
             data on Opyt's server and cannot be undone.
 
@@ -178,7 +178,7 @@ def register_share_tools(mcp) -> None:
                 also works, which is how you name a reader you never labelled. Omit ONLY when the
                 user means everybody.
 
-        Returns {status, ...}. A `reader` call carries `reader_label`; a whole-knowledge-base
+        Returns {status, ...}. A `reader` call carries `reader_label`; a whole-library
         confirm carries `readers_revoked` and `export_deleted`. `scope` is on every preview and
         says which of the two you are looking at.
         """

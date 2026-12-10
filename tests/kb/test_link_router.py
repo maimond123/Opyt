@@ -337,10 +337,10 @@ def test_a_paper_whose_id_needs_a_lookup_still_reaches_the_adapter(conn, _papers
     assert res["atom_id"] == "paper:DOI:10.1056/nejmoa2002032"
 
 
-def test_a_second_save_of_that_paper_reports_present_and_promotes(conn, _papers):
+def test_a_second_save_of_that_paper_reports_present(conn, _papers):
     """The other half `aid` being None broke, and the quieter one: with no id there is nothing to
     check presence against, so a re-save re-ran the adapter and answered `minted` for an atom that
-    was already there — losing the user-saved attestation `promote_atom` exists to record."""
+    was already there. The stored row keeps its mode (nothing promotes since 2026-12-07)."""
     url = "https://pubmed.ncbi.nlm.nih.gov/32109013/"
     schema.upsert_atom(conn, {"atom_id": "paper:DOI:10.1056/nejmoa2002032",
                               "source_type": "paper", "entry_mode": "frontier",
@@ -351,7 +351,7 @@ def test_a_second_save_of_that_paper_reports_present_and_promotes(conn, _papers)
     assert _papers.atomize_calls == [], "an already-stored paper must not be re-minted"
     row = conn.execute("SELECT entry_mode FROM atoms WHERE atom_id=?",
                        ("paper:DOI:10.1056/nejmoa2002032",)).fetchone()
-    assert row[0] == "user-saved", "the deposit attestation was dropped"
+    assert row[0] == "frontier", "a re-save rewrote the stored row"
 
 
 def test_a_junk_paper_url_spends_no_request(conn, monkeypatch):

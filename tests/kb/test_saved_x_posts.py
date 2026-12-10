@@ -1,18 +1,17 @@
 """SavedXPosts saves a batch of offered posts per unit, one post per transaction: each post's atom,
-checked conversation and done-state land together, a post refused for its own reason stays owed,
-and its unread photos are owed to SavedXImages, which reads them and re-saves the post."""
+checked conversation and done-state land together, and a post refused for its own reason stays
+owed. A post's photos are saved as their URLs, with any chart read stored before image reading
+was removed (2026-12-05)."""
 
 import json
 from datetime import datetime, timezone
 
 import pytest
 
-from pipeline.curation import bookmarks, conversations, saved_images, saved_items, saved_x_images
+from pipeline.curation import bookmarks, conversations, saved_items
 from pipeline.kb import derive, schema
-from pipeline.chart_read import MediaRead
 from pipeline.worker.quota_loop import retries
 from pipeline.worker.quota_loop.source import Changed, Context
-from tests.kb.saved_x_support import read_images
 
 NOW = datetime(2026, 10, 5, 12, tzinfo=timezone.utc)
 LATER = datetime(2026, 10, 6, 12, tzinfo=timezone.utc)   # past any retry's wait
@@ -35,7 +34,6 @@ def conn(kb_home, monkeypatch):
         "source_tags": [], "about_entities": [], "description": "d"})
     c = schema.connect()
     saved_items.init_schema(c)
-    saved_images.init_schema(c)
     yield c
     c.close()
 
@@ -70,25 +68,30 @@ def checked(conn):
         "SELECT item_id FROM sync_dedup WHERE namespace='x_convo_checked'")}
 
 
-def test_a_standalone_post_lands_checked_and_done_and_its_photo_is_read_after(
-        conn, ocr):
+def test_a_standalone_post_lands_checked_and_done_with_its_photo_saved(conn, monkeypatch):
+    """No model key exists any more; a post's photo is still saved, by its URL, for the viewer."""
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     offer(conn, _norm(photos=1))
 
     outcome = run(conn)
 
     assert (outcome.status, outcome.failure) == ("saved", None)
-    assert "*Image:*" not in md(conn) and ocr.calls == []
+    assert "![photo](https://pbs/100-0.jpg)" in md(conn) and "*Image:*" not in md(conn)
     assert work_keys(conn) == set()
-    assert [r.saved.item for r in saved_images.owed(conn, "x")] == ["100"]
-    assert read_images(conn) == ["resaved"]
-    assert "*Image:*" in md(conn) and len(ocr.calls) == 1
-    assert work_keys(conn) == set()
-    assert saved_images.owed(conn, "x") == []
     assert checked(conn) == {"100"}
     assert saved_items.owed(conn, "x") == []
     assert conn.execute("SELECT count FROM curation_signals WHERE entity_id='x:user:1' "
                         "AND signal_type='save'").fetchone()[0] == 1
     assert run(conn) is None
+
+
+def test_a_chart_read_stored_before_the_cut_is_still_rendered(conn, kb_home):
+    (kb_home / "image_descriptions.json").write_text(json.dumps(
+        {"https://pbs/100-0.jpg": {"text": "a chart of CPI", "kind": "chart"}}))
+    offer(conn, _norm(photos=1))
+
+    assert run(conn).status == "saved"
+    assert "![photo](https://pbs/100-0.jpg)\n\n*Image:* a chart of CPI" in md(conn)
 
 
 def test_a_post_with_replies_is_done_but_owes_its_conversation(conn):
@@ -101,53 +104,18 @@ def test_a_post_with_replies_is_done_but_owes_its_conversation(conn):
     assert saved_items.owed(conn, "x") == []
 
 
-def test_an_unread_photo_leaves_the_post_saved_and_its_photo_owed_until_it_lands(
-        conn, ocr):
-    ocr.respond(lambda url, context: None)
-    offer(conn, _norm(photos=1))
-    assert run(conn).status == "saved"
-    assert saved_items.owed(conn, "x") == []
-
-    assert read_images(conn) == ["images_pending"]
-    row, = saved_images.owed(conn, "x")
-    assert (row.retry.status, row.retry.failures) == (retries.BLIP, 1)
-    assert "the saved take 100" in md(conn) and "*Image:*" not in md(conn)
-
-    ocr.respond(lambda url, context: MediaRead("a chart of CPI", "chart"))
-    assert read_images(conn, now=LATER) == ["resaved"]
-    assert "a chart of CPI" in md(conn)
-    assert saved_images.owed(conn, "x") == []
-
-
-def test_a_free_install_leaves_the_photo_owed_and_uncharged_until_a_key_arrives(
-        conn, ocr, monkeypatch):
-    """With no model to read photos (a free install has no key) the source offers nothing, so a
-    photo is never charged toward giving up before a key arrives (a free home once failed
-    3,260 photo reads in 15 minutes)."""
-    ocr.respond(lambda url, context: MediaRead("a chart of CPI", "chart"))
-    offer(conn, _norm(photos=1))
-    assert run(conn).status == "saved"
-    monkeypatch.delenv("OPENROUTER_API_KEY")
-
-    assert read_images(conn) == []
-    assert saved_x_images.SavedXImages().next_due(conn, NOW) is None
-    row, = saved_images.owed(conn, "x")
-    assert not row.retry.failures
-
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
-    assert read_images(conn) == ["resaved"]
-    assert "a chart of CPI" in md(conn)
-
-
-def test_a_photo_already_read_is_rendered_on_the_first_save(conn, ocr):
-    offer(conn, _norm("100", photos=1))
-    run(conn)
-    read_images(conn)
-    offer(conn, {**_norm("200"), "extendedEntities": _norm("100", photos=1)["extendedEntities"]})
+def test_a_photo_row_an_older_version_left_owed_does_not_hold_the_thread(conn):
+    """`curation_saved_images` stays in the store, inert: its owed rows once made the thread lane
+    wait, and nothing settles them now."""
+    conn.execute("CREATE TABLE curation_saved_images (platform TEXT, item TEXT, revision TEXT, "
+                 "state TEXT, owed_at TEXT, status TEXT, failures INTEGER, retry_at TEXT, "
+                 "last_error TEXT)")
+    conn.execute("INSERT INTO curation_saved_images VALUES ('x','100','r','owed','t',"
+                 "NULL,NULL,NULL,NULL)")
+    offer(conn, _norm(photos=1, reply_count=3))
 
     assert run(conn).status == "saved"
-    assert "*Image:*" in md(conn, "x:200") and saved_images.owed(conn, "x") == []
-    assert len(ocr.calls) == 1
+    assert conversations.owed_bookmarks(conn) == ["x:100"]
 
 
 def test_a_batch_is_saved_in_one_unit_post_by_post(conn):
@@ -201,7 +169,7 @@ def test_a_newer_offer_during_the_unit_refuses_the_older_write(conn, monkeypatch
     assert "the edited take" in md(conn)
 
 
-def test_a_saved_post_already_in_the_store_is_promoted_and_done(conn):
+def test_a_saved_post_already_in_the_store_keeps_its_mode_and_is_done(conn):
     offer(conn, _norm())
     run(conn)
     conn.execute("UPDATE atoms SET entry_mode='frontier' WHERE atom_id='x:100'")
@@ -211,7 +179,7 @@ def test_a_saved_post_already_in_the_store_is_promoted_and_done(conn):
     assert run(conn).status == "present"
 
     assert conn.execute("SELECT entry_mode FROM atoms WHERE atom_id='x:100'").fetchone()[0] == \
-        "user-saved"
+        "frontier"
     assert saved_items.owed(conn, "x") == []
 
 

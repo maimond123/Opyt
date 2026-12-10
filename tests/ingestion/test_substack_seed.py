@@ -174,7 +174,7 @@ def test_discover_substack_seed_trusts_declared_accounts(monkeypatch):
     sure = {ci(v["url"]) for v in result["verdicts"] if v["verdict"] == "sure"}
     assert result["root_id"] == ci("https://pragmaticengineer.substack.com")   # the root itself
     assert ci("https://x.com/GergelyOrosz") in sure                    # declared X, no X root
-    assert ci("https://pragmaticengineer.com") in sure                # declared site
+    assert ci("https://pragmaticengineer.com") not in sure            # a website: a link once sampled
 
     # The discovered X carries source_type `x` so register can pull its timeline.
     x_verdicts = [v for v in result["verdicts"] if v["source_type"] == "x"]

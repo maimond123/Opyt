@@ -32,8 +32,8 @@ from pipeline.worker.registry import LINE, SCRAPERS
 # Read to the user before the sign-in starts: what their yes covers.
 CONSENT = (
     "The user's own claude.ai or ChatGPT, signed in with the Google account they approve, then "
-    "reads this library and acts as them: it can search it, save links, remove items, follow "
-    "topics, add people, and invite or cut off readers.",
+    "reads this library and acts as them: it can search it, save links, remove items, add "
+    "people, and invite or cut off readers.",
     "It is standing access: it lasts until `unshare(reader='google')` disconnects it.",
     desktop_only.SENTENCE,
 )

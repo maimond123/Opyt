@@ -78,13 +78,15 @@ class GoogleSignIn(GoogleProvider):
     async def _end_sign_in(self, kind: str, claims: dict, token: str) -> None:
         """Delete the Google grant behind a token, which every token issued from it reads through,
         then have Google revoke it too."""
-        if kind == "refresh":
-            # FastMCP's own record of the refresh token (its revocation does only this here).
-            await super().revoke_token(RefreshToken(token=token, client_id=claims["client_id"],
-                                                    scopes=[]))
+        # Read the grant before FastMCP's revocation: by fastmcp 4.2.7 that revocation ends the
+        # grant itself, deleting the mapping and the record this reads.
         mapping = await self._jti_mapping_store.get(key=claims["jti"])
         grant = (await self._upstream_token_store.get(key=mapping.upstream_token_id)
                  if mapping is not None else None)
+        if kind == "refresh":
+            # FastMCP's own record of the refresh token.
+            await super().revoke_token(RefreshToken(token=token, client_id=claims["client_id"],
+                                                    scopes=[]))
         if grant is None:
             return
         await self._upstream_token_store.delete(key=grant.upstream_token_id)

@@ -34,8 +34,8 @@ def test_plain_text_quote_renders_only_text():
 
 
 def test_quoted_media_with_description_is_rendered():
-    # The quoted image + its VLM description (attached upstream by enrich_tweet_media) end up in the
-    # atom — a quoted chart is now searchable, not a dropped CDN URL.
+    # The quoted image + its stored chart read (attached upstream by `image_reads.attach_cached`)
+    # end up in the atom.
     qt = _quoted("look at this", extendedEntities={"media": [
         {"type": "photo", "media_url_https": "https://pbs/chart.jpg", "description": "CPI vs wages, 2020-2026"}
     ]})

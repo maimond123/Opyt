@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from pipeline import answer_size
 from pipeline.curation import clock
 from pipeline.curation import collectors
 from pipeline.curation import papers
@@ -40,8 +41,8 @@ COVERAGE_NOTE_FRACTION = 0.10
 _PROBE_PREFIXES = ("x:user:", "substack:")
 
 _PROVENANCE = {
-    "probed": "Sampled from this candidate's own posts; not part of the knowledge base.",
-    "saved":  ("TRUSTED — this is a knowledge-base atom the user saved. Citable, but open it "
+    "probed": "Sampled from this candidate's own posts; not part of the library.",
+    "saved":  ("TRUSTED — this is a library atom the user saved. Citable, but open it "
                "first: nothing asserts what a source says without opening its raw."),
     "mentioned": mentions.PROVENANCE,
 }
@@ -55,8 +56,7 @@ def _atom_evidence(hit, *, limit: int = _EVIDENCE_CHARS) -> dict:
     """One `AtomHit` → an evidence item shaped like `probe_search`'s, so a reader does not have to
     learn two record layouts for the same idea."""
     text = probe_search.snippet(hit.snippet or hit.description, limit)
-    return {"when": hit.when_ts, "snippet": text, "score": round(hit.score, 3),
-            "url": hit.source_url, "atom_id": hit.atom_id,
+    return {"when": hit.when_ts, "snippet": text, "url": hit.source_url, "atom_id": hit.atom_id,
             "provenance": _PROVENANCE["saved"]}
 
 
@@ -177,7 +177,7 @@ def _coverage_note(no_material: int, total: int) -> str | None:
     except Exception:
         report = {}
     if report.get("ok") is False:
-        return head + ("Opyt's background process is not running on this machine right now, "
+        return head + ("Opyt's background process is not running on your Mac right now, "
                        "so they will not fill in on their own: "
                        f"{(report.get('cause') or 'nothing is collecting them').rstrip('.')}."
                        + (f" {report['step']}" if report.get("step") else ""))
@@ -314,8 +314,8 @@ def candidates_payload(conn: sqlite3.Connection, query: str, *,
         # Same rule as coverage_note: reported only when non-zero, so a shrunk list stays visible.
         **({"retired": retired,
             "retired_note": (f"{retired} candidate(s) hidden — you no longer follow them "
-                             f"(their signals and saved posts are kept; add_oracle still "
-                             f"takes them by name).")} if retired else {}),
+                             f"(their signals and saved posts are kept; oracle confirm "
+                             f"still takes them by handle in add_handles).")} if retired else {}),
     }
 
 
@@ -347,4 +347,26 @@ def candidates(conn, *, query: str, top_n: int, min_signals: int,
             out["list_freshness"] = freshness
     except Exception:
         pass
+    return fitted(out)
+
+
+def _shown(shown: int, ranked: int) -> str:
+    return (f"Showing the top {shown} of the {ranked} people ranked: the rest do not fit one "
+            f"answer. A narrower query, or a higher min_signals, reaches others.")
+
+
+def fitted(out: dict) -> dict:
+    """`out` with `candidates` cut from the end to fit one answer (`answer_size.BUDGET`), and
+    when it was cut a `shown` sentence first, so the list is never read as everyone who
+    ranked."""
+    if "candidates" not in out:
+        return out
+    ranked = len(out["candidates"])
+    # Measured with the sentence in place, so the one written after the cut still fits.
+    out = {"shown": _shown(ranked, ranked), **out}
+    shown = answer_size.shorten(out, "candidates")
+    if shown == ranked:
+        del out["shown"]
+    else:
+        out["shown"] = _shown(shown, ranked)
     return out

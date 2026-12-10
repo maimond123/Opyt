@@ -23,13 +23,15 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from pages import comments, make, render, show, store
 from pipeline.hosted_signin import display
+from pipeline.retrieval.reads import check_search_args
 from pipeline.sharing import delta
 
-from . import (accounts, connector, deletion, google_device, grants, library_writes, line,
+from . import (accounts, connector, db, deletion, google_device, grants, library_writes, line,
                owner_tools, publications, reading, serving, uploads, x_signin, x_signin_page)
 from .access import owner_token, publisher
-from .pages import comments, make, render, show, store
+from .pages import store as box_pages
 from .serving import acting, served
 # Aliased: `stats`, `tokens` and `revoke` are also route handlers below.
 from . import stats as public_stats
@@ -46,9 +48,10 @@ app = FastAPI(title="OPYT knowledge-base service",
 # ── request bodies ───────────────────────────────────────────────────────────────
 
 class SearchBody(BaseModel):
-    """`run_kb_search`'s arguments, minus `kb` (the path). An older client's `mode` and
-    `query_vector` are ignored: pydantic drops fields a model does not declare."""
-    query: str
+    """`run_kb_search`'s arguments, minus `kb` (the path), plus `count`. An older client's `mode`
+    and `query_vector` are ignored: pydantic drops fields a model does not declare. No `query` is
+    a date range's newest items; `count` with no `query` is `kb_aggregate` over the filters."""
+    query: str | None = None
     tags: list[str] | None = None
     what_kind: str | None = None
     source_type: str | None = None
@@ -65,18 +68,20 @@ class SearchBody(BaseModel):
     # What the reader calls this knowledge base, echoed in every `kb` field; defaults to the
     # routing key.
     as_kb: str | None = None
+    # Counts what the filters match instead of ranking hits, as the `search` tool's count mode.
+    count: bool = False
+
+
+# The filters a count takes: its scope (`kb_aggregate`).
+_COUNT_SCOPE = {"tags", "what_kind", "source_type", "who_id", "who", "date_from", "date_to",
+                "entry_mode"}
 
 
 class OpenBody(BaseModel):
     atom_id: str
     as_kb: str | None = None
-    # Where this page of the item's text starts (`reading.page`).
+    # Where this part of the item's text starts (`answer_size.text_part`).
     offset: int = 0
-
-
-class AggregateBody(BaseModel):
-    scope: dict | None = None
-    as_kb: str | None = None
 
 
 class GrantBody(BaseModel):
@@ -178,22 +183,20 @@ class ForgetBody(BaseModel):
     confirm: bool = False
 
 
-class WatchBody(BaseModel):
-    action: str
-    name: str | None = None
-    watches: list | None = None
-    words: list[str] | None = None
-    people: list[str] | None = None
-    topic_id: str | None = None
-    drop_watches: list[str] | None = None
-
-
-class AddOracleBody(BaseModel):
-    reference: str
+class OracleBody(BaseModel):
+    action: str = "screen"
+    canonical_ids: list[str] | None = None
+    add_handles: list[str] | None = None
+    top_n: int | None = None
+    limit: int | None = None
+    source: str | None = None
     x_lookback: str | None = None
     web_lookback: str | None = None
     scholar_lookback: str | None = None
     scholar_topics: list[str] | None = None
+    query: str | None = None
+    min_signals: int | None = None
+    oracle: str | None = None
 
 
 # ── the query endpoints ──────────────────────────────────────────────────────────
@@ -201,12 +204,22 @@ class AddOracleBody(BaseModel):
 @app.post("/v1/kb/{owner}/search")
 def search(owner: str, body: SearchBody,
            auth: dict = Depends(served)) -> dict:
-    return reading.search(
-        owner, auth["token_sha256"], body.query, tags=body.tags, what_kind=body.what_kind,
-        source_type=body.source_type, who_id=body.who_id, who=body.who,
-        date_from=body.date_from, date_to=body.date_to, entry_mode=body.entry_mode, k=body.k,
-        offset=body.offset, as_kb=body.as_kb,
-    )
+    """Ranked hits, the newest in a date range, or with `count` the counts over every match. A
+    call that mixes the modes, or ranks with nothing to rank by, or names a malformed date, is a
+    400 naming the fix."""
+    try:
+        check_search_args(body.query, body.count, 0)
+        if body.count:
+            scope = body.model_dump(include=_COUNT_SCOPE, exclude_unset=True)
+            return reading.aggregate(owner, auth["token_sha256"], scope, as_kb=body.as_kb)
+        return reading.search(
+            owner, auth["token_sha256"], body.query, tags=body.tags, what_kind=body.what_kind,
+            source_type=body.source_type, who_id=body.who_id, who=body.who,
+            date_from=body.date_from, date_to=body.date_to, entry_mode=body.entry_mode, k=body.k,
+            offset=body.offset, as_kb=body.as_kb,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 @app.post("/v1/kb/{owner}/open")
@@ -214,31 +227,6 @@ def open_atom(owner: str, body: OpenBody,
               auth: dict = Depends(served)) -> dict:
     return reading.open_atom(owner, auth["token_sha256"], body.atom_id, as_kb=body.as_kb,
                              offset=body.offset)
-
-
-@app.post("/v1/kb/{owner}/aggregate")
-def aggregate(owner: str, body: AggregateBody,
-              auth: dict = Depends(served)) -> dict:
-    return reading.aggregate(owner, auth["token_sha256"], body.scope, as_kb=body.as_kb)
-
-
-@app.get("/v1/kb/{owner}/feed")
-def feed(owner: str, since: str | None = None, since_id: str | None = None,
-         limit: int = 50, entry_mode: str | None = None,
-         date_from: str | None = None, date_to: str | None = None,
-         as_kb: str | None = None,
-         auth: dict = Depends(served)) -> dict:
-    """The newest arrivals, cursor-paged. A GET, for standing polls from plain HTTP clients.
-    `entry_mode` is comma-separated."""
-    modes = ([m.strip() for m in entry_mode.split(",") if m.strip()] or None) \
-        if entry_mode else None
-    try:
-        return reading.feed(owner, auth["token_sha256"], since=since, since_id=since_id,
-                            limit=limit, entry_mode=modes, date_from=date_from,
-                            date_to=date_to, as_kb=as_kb)
-    except ValueError as e:
-        # A malformed date is a 400, not a silently dropped filter.
-        raise HTTPException(status_code=400, detail=str(e)) from e
 
 
 # ── upload ───────────────────────────────────────────────────────────────────────
@@ -433,20 +421,12 @@ async def library_forget(body: ForgetBody, auth: dict = Depends(acting)) -> dict
         confirm=body.confirm))
 
 
-@app.post("/v1/library/watch")
-async def library_watch(body: WatchBody, auth: dict = Depends(acting)) -> dict:
-    """One action on the topics the library follows: preview, create, edit, drop or list."""
-    return _told(auth, await library_writes.watch(
-        auth["owner"], body.action, name=body.name, watches=body.watches, words=body.words,
-        people=body.people, topic_id=body.topic_id, drop_watches=body.drop_watches))
-
-
-@app.post("/v1/library/add_oracle")
-async def library_add_oracle(body: AddOracleBody, auth: dict = Depends(acting)) -> dict:
-    """Add one person whose writing the library collects."""
-    return _told(auth, await library_writes.add_oracle(
-        auth["owner"], body.reference, x_lookback=body.x_lookback, web_lookback=body.web_lookback,
-        scholar_lookback=body.scholar_lookback, scholar_topics=body.scholar_topics))
+@app.post("/v1/library/oracle")
+async def library_oracle(body: OracleBody, auth: dict = Depends(acting)) -> dict:
+    """One action on the people whose writing the library collects: list them (screen,
+    candidates, progress, map), add them (confirm) or ask again for their writing (ingest)."""
+    return _told(auth, await library_writes.oracle(
+        auth["owner"], body.action, **body.model_dump(exclude={"action"})))
 
 
 # ── the public stats page ─────────────────────────────────────────────────────────
@@ -466,83 +446,104 @@ def stats_page() -> str:
 
 # ── pages of sources ──────────────────────────────────────────────────────────────
 
-# A page's link is its only secret: no search engine, no cache, no referrer carries it on.
-_PAGE_HEADERS = {"Content-Security-Policy": render.CSP, "X-Robots-Tag": "noindex, nofollow",
-                 "Referrer-Policy": "no-referrer", "Cache-Control": "no-store",
-                 "X-Content-Type-Options": "nosniff"}
-_PDF_HEADERS = {"X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer",
-                "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
 
 
 @app.post("/v1/pages")
 def make_page(body: PageBody, auth: dict = Depends(owner_token)) -> dict:
-    """A page of the sources an install sends, readable by anyone with its link until nobody
-    has opened it for `days` days: `{id, path, days}`. Its papers' PDFs are fetched before it
-    answers."""
+    """A page of the sources an install sends, readable by anyone with its link until the
+    install takes it down: `{id, path}`. Its papers' PDFs are fetched before it answers."""
     try:
-        return make.create(auth["owner"], body.items, body.title, body.note, body.answer,
-                           time.time())
+        with db.opened() as conn:
+            return make.create(conn, auth["owner"], body.items, body.title, body.note,
+                               body.answer, time.time(), fetch_pdfs=box_pages.has_room())
     except make.Refused as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@app.get("/v1/pages")
+def list_pages(auth: dict = Depends(owner_token)) -> dict:
+    """Every page this token's library made, newest first, as `reader_views` lists them."""
+    return owner_tools.reader_views(auth["owner"])
+
+
+@app.get("/v1/pages/export")
+def export_pages(auth: dict = Depends(owner_token)) -> dict:
+    """Every page this token's library made, whole, with every comment: `{pages}`, what the
+    install keeps as its copy."""
+    with db.opened() as conn:
+        return {"pages": store.export(conn, auth["owner"])}
 
 
 @app.post("/v1/pages/{page_id}/delete")
 def delete_page(page_id: str, auth: dict = Depends(owner_token)) -> dict:
     """Take one of this token's pages down now: `{deleted}`, false when it has no such page."""
-    return {"deleted": store.delete(auth["owner"], page_id)}
+    with db.opened() as conn:
+        return {"deleted": store.delete(conn, auth["owner"], page_id)}
 
 
 @app.get("/p/{page_id}", response_class=HTMLResponse, include_in_schema=False)
 def page_view(page_id: str) -> HTMLResponse:
-    """The page, drawn now from what it stores. An unknown or expired link gets the Opyt page
+    """The page, drawn now from what it stores. An unknown or taken-down link gets the Opyt page
     that says so."""
-    html = show.page(page_id, time.time())
+    with db.opened() as conn:
+        html = show.page(conn, page_id)
     if html is None:
-        return HTMLResponse(render.gone(store.DAYS), status_code=404, headers=_PAGE_HEADERS)
-    return HTMLResponse(html, headers=_PAGE_HEADERS)
+        return HTMLResponse(render.gone(), status_code=404, headers=show.PAGE_HEADERS)
+    return HTMLResponse(html, headers=show.PAGE_HEADERS)
+
+
+@app.get("/p/assets/{name}", include_in_schema=False)
+def page_asset(name: str) -> FileResponse:
+    """What a page with a paper's PDF loads from its own address (`show.ASSETS`)."""
+    if name not in show.ASSETS:
+        raise HTTPException(status_code=404)
+    return FileResponse(show.ASSETS[name], media_type="text/javascript",
+                        headers=show.ASSET_HEADERS)
 
 
 @app.get("/p/{page_id}/pdf/{n}", include_in_schema=False)
 def page_pdf(page_id: str, n: int) -> FileResponse:
     """A paper's PDF, from the page's own address so the page can frame it."""
-    path = show.pdf(page_id, n, time.time())
+    with db.opened() as conn:
+        path = show.pdf(conn, page_id, n)
     if path is None:
         raise HTTPException(status_code=404, detail="no such PDF")
-    return FileResponse(path, media_type="application/pdf", headers=_PDF_HEADERS)
+    return FileResponse(path, media_type="application/pdf", headers=show.PDF_HEADERS)
 
 
 # A page's comments, for the page's own script. Whoever holds the link reads them, adds one and
 # deletes their own; nothing here takes a token.
-_COMMENT_HEADERS = {"X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer",
-                    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
 @app.get("/p/{page_id}/comments", include_in_schema=False)
 def page_comments(page_id: str) -> JSONResponse:
     """`{comments, limits}`: every comment on the page, oldest first."""
-    got = comments.listed(page_id, time.time())
+    with db.opened() as conn:
+        got = comments.listed(conn, page_id)
     if got is None:
-        raise HTTPException(status_code=404, detail="This page has expired.")
-    return JSONResponse(got, headers=_COMMENT_HEADERS)
+        raise HTTPException(status_code=404, detail="This page is gone.")
+    return JSONResponse(got, headers=show.COMMENT_HEADERS)
 
 
 @app.post("/p/{page_id}/comments", include_in_schema=False)
 def post_comment(page_id: str, body: CommentBody) -> JSONResponse:
     """Keep a comment: `{comment, key}`. The key, returned this once, is what deletes it."""
     try:
-        got = comments.post(page_id, body.model_dump(), time.time())
+        with db.opened() as conn:
+            got = comments.post(conn, page_id, body.model_dump(), time.time())
     except comments.Refused as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if got is None:
-        raise HTTPException(status_code=404, detail="This page has expired.")
-    return JSONResponse(got, headers=_COMMENT_HEADERS)
+        raise HTTPException(status_code=404, detail="This page is gone.")
+    return JSONResponse(got, headers=show.COMMENT_HEADERS)
 
 
 @app.post("/p/{page_id}/comments/{comment_id}/delete", include_in_schema=False)
 def delete_comment(page_id: str, comment_id: str, body: CommentKey) -> JSONResponse:
     """Delete a comment for the holder of its key: `{deleted}`."""
-    return JSONResponse({"deleted": comments.delete(page_id, comment_id, body.key)},
-                        headers=_COMMENT_HEADERS)
+    with db.opened() as conn:
+        deleted = comments.delete(conn, page_id, comment_id, body.key)
+    return JSONResponse({"deleted": deleted}, headers=show.COMMENT_HEADERS)
 
 
 # ── X sign-in for an install with no browser of its own ─────────────────────────────

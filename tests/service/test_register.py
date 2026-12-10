@@ -117,19 +117,20 @@ def _granted_but_unpublished(svc):
 
 
 def test_every_read_endpoint_answers_a_missing_export_the_same_way(svc):
-    """One boundary check, four endpoints. Before `serving.served` existed, only the (since
-    deleted) `meta` route 404'd: `search`, `open` and `aggregate` returned 200 carrying the LOCAL
-    entry point's answer, which is written for a person at their own install."""
+    """One boundary check, every read. Before `serving.served` existed, only the (since
+    deleted) `meta` route 404'd: `search`, `open` and `aggregate` (now search's count) returned
+    200 carrying the LOCAL entry point's answer, which is written for a person at their own
+    install."""
     owner, hdr = _granted_but_unpublished(svc)
 
-    one = svc.client.get(f"/v1/kb/{owner}/feed", headers=hdr)
-    assert one.status_code == 404
-    for path, body in (("search", {"query": "x"}), ("open", {"atom_id": "a"}),
-                       ("aggregate", {"scope": None})):
-        r = svc.client.post(f"/v1/kb/{owner}/{path}", json=body, headers=hdr)
-        assert r.status_code == 404, path
-        # The same sentence from all four, so a host cannot learn a different fact per endpoint.
-        assert r.json()["detail"] == one.json()["detail"], path
+    answers = {read: svc.client.post(f"/v1/kb/{owner}/{path}", json=body, headers=hdr)
+               for read, path, body in (("search", "search", {"query": "x"}),
+                                        ("open", "open", {"atom_id": "a"}),
+                                        ("count", "search", {"count": True}))}
+    assert {read: r.status_code for read, r in answers.items()} == {
+        "search": 404, "open": 404, "count": 404}
+    # The same sentence from every read, so a host cannot learn a different fact per endpoint.
+    assert len({r.json()["detail"] for r in answers.values()}) == 1
 
 
 def test_a_reader_never_learns_what_else_this_service_serves(svc):
@@ -140,11 +141,11 @@ def test_a_reader_never_learns_what_else_this_service_serves(svc):
     registry crossing a trust boundary here."""
     owner, hdr = _granted_but_unpublished(svc)
 
-    for path, body in (("search", {"query": "x"}), ("aggregate", {"scope": None})):
-        detail = svc.client.post(f"/v1/kb/{owner}/{path}", json=body, headers=hdr).json()["detail"]
-        assert svc.owner not in detail, path
-        assert "Registered knowledge bases" not in detail, path
-        assert "Omit `kb`" not in detail, path
+    for body in ({"query": "x"}, {"count": True}):
+        detail = svc.client.post(f"/v1/kb/{owner}/search", json=body, headers=hdr).json()["detail"]
+        assert svc.owner not in detail, body
+        assert "Registered knowledge bases" not in detail, body
+        assert "Omit `kb`" not in detail, body
 
 
 def test_register_needs_no_token(svc):

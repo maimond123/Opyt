@@ -8,15 +8,16 @@ named. The `discovery` source, one Oracle per unit, in two stages:
   links  owed once every starting pair finished its first pull (`windows.first_pulls_done`).
          The full pass (`profile.discover_profile`), reading every profile page of theirs
          beside the root (`expand.member_profiles`): every verdict is recorded in
-         `oracle_review_items`, and a source we are sure of is owed its first pull. Stamps
-         `discovered_at` and clears `rediscover`.
+         `oracle_review_items`, and a Substack we are sure of is owed its first pull; a website
+         is saved as a link, never pulled (2026-12-05). Stamps `discovered_at` and clears
+         `rediscover`.
 
 Both stages write in one transaction, only while the Oracle is still confirmed, and never touch a
 source already recorded for it (`review_items.held_source_keys`), so a dismissed one stays out.
 
 A profile page that does not resolve, the root or another of theirs, is a failure, not an Oracle
-with nothing to find: an X probe on a spent window or a dead session comes back empty, a GitHub
-profile on a spent rate limit too, and stamping it would lose what that page declares for good.
+with nothing to find: an X probe on a spent window or a dead session comes back empty, and
+stamping it would lose what that page declares for good.
 Every discovery failure waits as a blip on the ask's `discovery_*` columns (`DISCOVERY_ROWS`),
 shared by both stages, and none counts toward a platform's outage.
 """
@@ -116,7 +117,8 @@ def plan(verdicts: list[dict], held: set, *, x_connected: bool, openalex_ids: di
     | sure X, X not connected         | none (next pass)  | nothing                           |
     | sure ORCID, resolved            | added             | an `openalex` pair                |
     | sure ORCID, lookup failed       | none (next pass)  | nothing                           |
-    | sure, any other type            | added             | a `found_sources` first pull      |
+    | sure, any other type (Substack) | added             | a `found_sources` first pull      |
+    | site (a website of writing)     | added, kind site  | nothing: a link, never pulled     |
     | merge                           | added             | nothing                           |
     | also                            | added, kind also  | nothing                           |
     | drop                            | none              | nothing                           |
@@ -140,6 +142,8 @@ def plan(verdicts: list[dict], held: set, *, x_connected: bool, openalex_ids: di
                 openalex_pairs.append(openalex_ids[d["key"]])
             else:
                 first_pulls.append(d)
+        elif d["verdict"] == v.SITE:
+            item["kind"] = review_items.SITE
         elif d["verdict"] == v.ALSO:
             item["kind"] = review_items.ALSO
         rows.append(item)

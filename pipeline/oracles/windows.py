@@ -202,11 +202,6 @@ def leaves_a_gap(*, started_at_top: bool, partial: bool, reached: str | None,
 
 
 # ── What an Oracle's ask owes a web or papers pair ──────────────────────────────
-def walking(row) -> bool:
-    """A GitHub sweep that spent its ceiling and continues on its next unit."""
-    return row.source_type == "github" and row.fwd_started_at is not None
-
-
 def asked_from(row, ask) -> str | None:
     """The stored instant the ask names for this pair's kind: papers for OpenAlex, the web for
     the rest. None when nothing was asked of this kind."""
@@ -216,12 +211,9 @@ def asked_from(row, ask) -> str | None:
 
 
 def owed_on_ask(row, ask) -> bool:
-    """Not pulled since the Oracle's last ask, or a sweep for it still under way. Never for a
-    kind the ask left out."""
+    """Not pulled since the Oracle's last ask. Never for a kind the ask left out."""
     if asked_from(row, ask) is None:
         return False
-    if walking(row):
-        return True
     last, asked = parse_ts(row.last_pulled_at), parse_ts(ask.asked_at)
     return last is None or (asked is not None and last < asked)
 
@@ -265,10 +257,7 @@ def first_pulls_done(rows, ask, now: datetime, exhausted: frozenset = frozenset(
 
 def ask_since(row, ask) -> datetime | None:
     """The window a pull for the ask covers: the web window for a Substack or blog, the papers
-    window for OpenAlex. GitHub has no window: its refresh window lets the `pushed_at` gate skip
-    every repo untouched since the last pull, for free."""
-    if row.source_type == "github":
-        return since_for(row)
+    window for OpenAlex."""
     return window(asked_from(row, ask))
 
 
@@ -277,8 +266,7 @@ def ask_since(row, ask) -> datetime | None:
 # substack— a newsletter is bursty and low-frequency; the listing check itself is free.
 # blog    — a fixed sitemap + hub-page crawl per refresh, so this is the one type whose request
 #           count scales directly with how often we poll.
-# github  — repos change slowly; ~2 API calls per refresh once the `pushed_at` gate is in.
-FLAT_TTL_HOURS: dict[str, float] = {"x": 72.0, "substack": 168.0, "blog": 336.0, "github": 336.0}
+FLAT_TTL_HOURS: dict[str, float] = {"x": 72.0, "substack": 168.0, "blog": 336.0}
 DEFAULT_TTL_HOURS = 168.0          # an unknown source_type falls back to a week
 
 # ±10% per-pair spread on the flat TTL, so pairs stamped together do not fall due together every

@@ -23,12 +23,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from mcp_server import build, cli, line
+from pipeline.forget import request
 from opyt_core import config
 from opyt_core.paths import opyt_path
 from pipeline.kb import schema
 from pipeline.platforms import connections
 from pipeline.sharing import account, client, push_gate
-from pipeline.topics import create
 from pipeline.worker import job_queue, registry
 from pipeline.worker.home import LOCAL_HOME_ID, WORKER_DB_ENV, WORKER_HOME_ID_ENV
 from pipeline.worker.job_queue import RailJobStore
@@ -37,6 +37,9 @@ from pipeline.worker.supervisor import RailWorker
 from tests.kb.test_export import _add
 
 ATOM = "x:1"
+# A call that writes nothing and reaches nothing outside this computer: forgetting an item the
+# store never held.
+NOTHING = ("forget", {"atom_id": "x:never-stored", "confirm": True})
 
 
 # ── the allow-list ───────────────────────────────────────────────────────────────
@@ -44,22 +47,35 @@ ATOM = "x:1"
 PLAN = {
     "hopper": {"reference", "kind_hint", "confirm"},
     "forget": {"atom_id", "atom_ids", "oracle", "confirm"},
-    "watch": {"action", "name", "watches", "words", "people", "topic_id", "drop_watches"},
-    "add_oracle": {"reference", "confirm", "x_lookback", "web_lookback", "scholar_lookback",
-                   "scholar_topics"},
+    # Every argument of the local `oracle` but `force`
+    # (docs/plans/2026-12-06-one-way-to-add-an-oracle.md).
+    "oracle": {"action", "canonical_ids", "add_handles", "top_n", "limit", "source",
+               "x_lookback", "web_lookback", "scholar_lookback", "scholar_topics", "query",
+               "min_signals", "oracle"},
+    # The reads only this computer can make (docs/plans/2026-12-05-look-read-phone.md).
+    "look": {"names", "x_search", "sources", "days"},
+    "open": {"atom_id"},
+    "reader_view": {"atom_ids"},
 }
 # What each of those tools takes from this computer's host and not from the service.
 WITHHELD = {
     "hopper": set(),
     "forget": {"source", "delete_atoms"},
-    "watch": {"keep", "passed"},
-    "add_oracle": {"force"},
+    "oracle": {"force"},
+    "look": set(),
+    # `offset`: the web opens an X post read live, which fits one part.
+    "open": {"kb", "query", "offset"},
+    # The host's words: the service names a page the Mac made for the web on the box itself, so
+    # a Mac on 0.1.0a13, which refuses them, makes it too
+    # (docs/plans/2026-12-07-reader-view-title-and-summary-back.md).
+    "reader_view": {"delete", "title", "note", "answer"},
 }
 
 
 def test_the_allow_list_is_the_plans_table():
     assert line.ALLOWED == PLAN
-    assert line.WATCH_ACTIONS == ("preview", "create", "edit", "drop", "list")
+    assert line.ORACLE_ACTIONS == ("screen", "candidates", "confirm", "ingest", "progress", "map",
+                                   "merge", "decline")
 
 
 def test_every_parameter_of_an_allowed_tool_is_either_allowed_or_withheld_by_name():
@@ -71,24 +87,34 @@ def test_every_parameter_of_an_allowed_tool_is_either_allowed_or_withheld_by_nam
         assert takes == PLAN[tool] | WITHHELD[tool], tool
 
 
+def test_a_reader_view_from_the_web_carries_only_its_items():
+    """The service sends a Mac only `atom_ids` and names the page on the box
+    (docs/plans/2026-12-07-reader-view-title-and-summary-back.md), so this guard stays as 0.1.0a13
+    ships it."""
+    assert line.refusal("reader_view", {"atom_ids": ["x:1"]}) is None
+    for field in ("title", "note", "answer"):
+        refused = line.refusal("reader_view", {"atom_ids": ["x:1"], field: "the model's"})
+        assert refused and field in refused
+
+
 @pytest.mark.parametrize("tool, args", [
     ("hopper", {"reference": "https://arxiv.org/abs/2401.00001"}),
     ("hopper", {"reference": "https://example.com/p/x", "kind_hint": "substack", "confirm": True}),
     ("forget", {"atom_id": ATOM, "confirm": True}),
     ("forget", {"atom_ids": [ATOM, "x:2"]}),
     ("forget", {"oracle": "@karpathy", "confirm": True}),
-    *[("watch", {"action": action}) for action in ("preview", "create", "edit", "drop", "list")],
-    ("watch", {"action": "edit", "topic_id": "t1", "name": "n", "watches": [], "words": [],
-               "people": [], "drop_watches": ["x402"]}),
-    ("add_oracle", {"reference": "@karpathy", "confirm": True, "x_lookback": "1yr",
-                    "web_lookback": "all", "scholar_lookback": "5yr", "scholar_topics": []}),
+    *[("oracle", {"action": action}) for action in line.ORACLE_ACTIONS],
+    ("oracle", {"action": "confirm", "add_handles": ["@karpathy"], "x_lookback": "1yr",
+                "web_lookback": "all", "scholar_lookback": "5yr", "scholar_topics": []}),
+    ("oracle", {"action": "candidates", "query": "agents", "top_n": 5, "min_signals": 2,
+                "oracle": "@a"}),
 ])
 def test_what_the_service_may_ask_for(tool, args):
     assert line.refusal(tool, args) is None
 
 
 @pytest.mark.parametrize("tool, args", [
-    ("oracle", {"action": "confirm", "add_handles": ["@x"]}),     # a tool that is not listed,
+    ("add_oracle", {"reference": "@x", "confirm": True}),       # a tool that is not listed,
     ("onboard", {}),
     ("share", {"confirm": True}),
     ("unshare", {"confirm": True}),
@@ -96,12 +122,13 @@ def test_what_the_service_may_ask_for(tool, args):
     ("forget", {"atom_id": ATOM, "delete_atoms": True}),          # an argument that is not,
     ("forget", {"source": "https://blog.example", "confirm": True}),
     ("forget", {"oracle": "@a", "source": "https://blog.example"}),
-    ("add_oracle", {"reference": "@karpathy", "force": True}),
+    ("oracle", {"action": "ingest", "force": True}),
+    ("oracle", {"action": "review"}),                             # an action that is not,
+    ("oracle", {"add_handles": ["@x"]}),                          # or none, the local default
+    ("oracle", {"action": None}),
     ("hopper", {"reference": "https://example.com", "entry_mode": "oracle-footprint"}),
-    ("watch", {"action": "checked"}),                             # an action that is not,
-    ("watch", {"action": "checked", "keep": ["c1"]}),
-    ("watch", {"name": "no action"}),
-    ("watch", {"action": ["list"]}),
+    ("watch", {"action": "list"}),                                # a retired tool an older
+    ("latest", {}),                                               # service may still send,
     (None, {}),                                                   # and anything misshapen
     (["hopper"], {"reference": "u"}),
     ("hopper", None),
@@ -130,15 +157,20 @@ def test_anything_else_is_refused_and_not_run(tool, args, monkeypatch):
     ("forget", {"atom_id": ATOM, "confirm": True}, {"status": "not_found"}, False),
     ("forget", {"oracle": "Ann", "confirm": True}, {"status": "ambiguous"}, False),
     ("forget", {"atom_id": "", "confirm": True}, {"status": "error"}, False),
-    ("watch", {"action": "create"}, {"status": "ok", "topic_id": "t1"}, True),
-    ("watch", {"action": "edit"}, {"status": "ok", "topic_id": "t1"}, True),
-    ("watch", {"action": "drop"}, {"status": "ok", "dropped": "n"}, True),
-    ("watch", {"action": "create"}, {"status": "refused", "reason": "no watches"}, False),
-    ("watch", {"action": "list"}, {"status": "ok", "topics": []}, False),
-    ("watch", {"action": "preview"}, {"status": "preview"}, False),
-    ("add_oracle", {"confirm": True}, {"added": {"canonical_id": "x:user:1"}}, True),
-    ("add_oracle", {"confirm": True}, {"error": "could not resolve", "unresolved": ["@x"]}, False),
-    ("add_oracle", {}, {"status": "preview", "name": "Carol"}, False),
+    ("oracle", {"action": "confirm"}, {"confirmed": [{"canonical_id": "x:user:1"}],
+                                       "picks": [{"canonical_id": "x:user:1"}]}, True),
+    ("oracle", {"action": "confirm"}, {"confirmed": [], "refused": [{"handle": "h"}],
+                                       "unresolved": [], "unknown": []}, False),
+    ("oracle", {"action": "confirm"}, {"error": "confirm needs canonical_ids"}, False),
+    ("oracle", {"action": "ingest"}, {"picks": [{"canonical_id": "x:user:1"}]}, True),
+    ("oracle", {"action": "ingest"}, {"error": "no confirmed Oracles to ingest"}, False),
+    ("oracle", {"action": "screen"}, {"groups": []}, False),
+    ("oracle", {"action": "progress"}, {"picks": [{"canonical_id": "x:user:1"}]}, False),
+    ("oracle", {"action": "merge"}, {"merged": "blog:a.com", "name": "A", "said": "…"}, True),
+    ("oracle", {"action": "merge"}, {"error": "merge takes exactly two canonical_ids"}, False),
+    ("oracle", {"action": "decline"}, {"declined": [{"sites": ["a.com"]}], "said": "…"}, True),
+    ("oracle", {"action": "decline"}, {"declined": [{"sites": []}], "said": "…"}, False),
+    ("oracle", {"action": "decline"}, {"error": "decline takes canonical_ids"}, False),
 ])
 def test_which_answers_changed_the_library(tool, args, answer, changed):
     assert line.changed_library(tool, args, answer) is changed
@@ -178,25 +210,22 @@ def home(kb_home, monkeypatch):
     return kb_home
 
 
-def _topics() -> list[str]:
-    with closing(schema.connect()) as conn:
-        return [t["name"] for t in create.listing(conn)["topics"]]
-
-
 def test_a_call_runs_the_tools_own_body_on_this_store(home):
-    ok, answer = line.outcome("watch", {"action": "create", "name": "Agent payments",
-                                        "watches": [{"name": "x402", "sources": ["github"]}]})
+    with closing(schema.connect()) as conn:
+        _add(conn, ATOM, "x", "opinion", "x:user:1", [], "a post")
 
-    assert ok is True and answer["status"] == "ok"
-    assert [w["name"] for w in answer["watches"]] == ["x402"] and _topics() == ["Agent payments"]
+    ok, answer = line.outcome("forget", {"atom_id": ATOM, "confirm": True})
+
+    assert ok is True and answer["status"] == "forgotten"
+    with closing(schema.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM atoms").fetchone()[0] == 0
     assert json.loads(json.dumps(answer)) == answer          # the answer goes on the wire
 
 
 @pytest.mark.parametrize("tool, args, says", [
     ("hopper", {"reference": "not a link", "confirm": True}, ("status", "unroutable")),
     ("forget", {"atom_id": "x:never-stored", "confirm": True}, ("status", "not_found")),
-    ("watch", {"action": "list"}, ("status", "ok")),
-    ("add_oracle", {"reference": " ", "confirm": True}, ("error", None)),
+    ("oracle", {"action": "confirm"}, ("error", None)),
 ])
 def test_each_allowed_tool_is_reached_and_answers_for_itself(home, tool, args, says):
     """A tool's own "no" is still its answer, so the call ran: `ok` is about the call."""
@@ -211,47 +240,52 @@ def test_a_web_call_spends_nothing_meant_for_this_computers_host(home, capsys):
     hands over notices and offers once (`rider_hook.py`). A web call would spend them on a host
     that is not this computer's: the line runs the same tool and leaves them alone."""
     history = opyt_path("offers.json")
+    asked = {"action": "confirm"}                            # nobody named: refused, no write
 
-    ok, answer = line.outcome("watch", {"action": "list"})
-    assert ok is True and answer == {"status": "ok", "topics": []}
+    ok, answer = line.outcome("oracle", asked)
+    assert ok is True and "error" in answer
     assert not history.exists()
 
-    assert cli.main(["call", "watch", json.dumps({"action": "list"})]) == 0
+    assert cli.main(["call", "oracle", json.dumps(asked)]) == 0
     assert json.loads(capsys.readouterr().out) == answer     # the same tool, the same answer
-    assert "topic" in json.loads(history.read_text())["used"]
+    assert "people" in json.loads(history.read_text())["used"]
 
 
 def test_a_call_the_tool_would_refuse_from_a_host_is_refused_the_same_way(home):
     """Validation is the registered tool's own: one code path."""
-    ok, answer = line.outcome("watch", {"action": "list", "topic_id": 7})
+    ok, answer = line.outcome("forget", {"atom_id": 7, "confirm": True})
 
     assert ok is False and answer["status"] == "error"
-    assert answer["message"].startswith("ValidationError: ") and "topic_id" in answer["message"]
+    assert answer["message"].startswith("ValidationError: ") and "atom_id" in answer["message"]
 
 
 def test_a_tool_that_raises_is_answered_not_ok_and_not_run_again(home, monkeypatch):
     ran = []
 
-    def boom(conn):
+    def boom(*args, **kwargs):
         ran.append(1)
         raise RuntimeError("the store is on fire")
-    monkeypatch.setattr(create, "listing", boom)
+    monkeypatch.setattr(request, "_remove", boom)
+    schema.connect().close()                                  # a store to reach the removal on
 
-    assert line.outcome("watch", {"action": "list"}) == (
+    assert line.outcome(*NOTHING) == (
         False, {"status": "error", "message": "RuntimeError: the store is on fire"})
     assert ran == [1]
 
 
 def test_a_tool_that_answers_with_no_status_is_still_its_own_answer(home, monkeypatch):
-    """`add_oracle` says `added`, not a status. The person is on the roster when it returns."""
+    """`oracle` confirm says `confirmed`, not a status. The person is on the roster when it
+    returns, found by the handle the store already holds, with no network call."""
     monkeypatch.setattr(connections, "_connected_x", lambda: True)
+    monkeypatch.setattr(job_queue, "request_now", lambda *a, **k: True)
     with closing(schema.connect()) as conn:
         schema.upsert_entity(conn, "x:user:1", name="Carol", profile={"handle": "carol"})
+    args = {"action": "confirm", "add_handles": ["@carol"]}
 
-    ok, answer = line.outcome("add_oracle", {"reference": "x:user:1", "confirm": True})
+    ok, answer = line.outcome("oracle", args)
 
-    assert ok is True and answer["added"]["name"] == "Carol"
-    assert line.changed_library("add_oracle", {"confirm": True}, answer)
+    assert ok is True and answer["confirmed"][0]["name"] == "Carol"
+    assert line.changed_library("oracle", args, answer)
     assert json.loads(json.dumps(answer)) == answer
 
 
@@ -338,12 +372,13 @@ def test_a_library_with_no_web_writer_asks_once_and_leaves_it_to_the_cadence(ser
 
 
 def test_nothing_handed_over_asks_again_at_once(service):
-    svc = service({"call": None}, {"call": None}, _call("watch", {"action": "list"}), NO_WRITER)
+    svc = service({"call": None}, {"call": None}, _call(*NOTHING), NO_WRITER)
 
     line.hold(_never_sleeps)
 
     assert svc.asked == 4
-    assert svc.answers == [("c1", True, {"status": "ok", "topics": []})]
+    assert [(c, ok, answer["status"]) for c, ok, answer in svc.answers] == [
+        ("c1", True, "not_found")]
 
 
 def test_an_unreachable_service_is_waited_for_longer_each_time_and_asked_again(service):
@@ -455,9 +490,10 @@ def test_a_refused_call_is_answered_not_ok_and_leaves_nothing(service, woken, at
 
 
 def test_a_call_that_raised_is_answered_not_ok_and_owes_nothing(service, woken, monkeypatch):
-    monkeypatch.setattr(create, "listing",
-                        lambda conn: (_ for _ in ()).throw(RuntimeError("the store is on fire")))
-    svc = service(_call("watch", {"action": "list"}), NO_WRITER)
+    monkeypatch.setattr(request, "_remove",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the store is on fire")))
+    schema.connect().close()                                  # a store to reach the removal on
+    svc = service(_call(*NOTHING), NO_WRITER)
 
     line.hold(_never_sleeps)
 
@@ -494,7 +530,7 @@ class _Line(BaseHTTPRequestHandler):
         srv = self.server
         srv.asked.append((self.path, self.headers.get("Authorization")))
         if len(srv.asked) == 1:
-            return self._answer(_call("watch", {"action": "list"}))
+            return self._answer(_call(*NOTHING))
         srv.holding.set()
         srv.let_go.wait(60)
         self._answer({"call": None})
@@ -566,8 +602,8 @@ def test_the_registered_job_holds_the_line_and_a_restart_brings_it_straight_back
         worker.stop_children()
 
     assert srv.asked[0] == ("/v1/line/next?wait=50", "Bearer tok-owner")
-    assert srv.answered == [("/v1/line/c1/answer",
-                             {"ok": True, "answer": {"status": "ok", "topics": []}})]
+    assert [(path, body["ok"], body["answer"]["status"]) for path, body in srv.answered] == [
+        ("/v1/line/c1/answer", True, "not_found")]
     assert took < 10, f"the stop waited {took:.0f}s for a held line"
     row = store.get(LOCAL_HOME_ID, LINE)
     assert row.exit_code == 0, (home / "line.log").read_text()

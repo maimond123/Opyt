@@ -56,3 +56,10 @@ def test_derive_github_uses_owner_and_flags_push_precision():
     assert meta["about_entities"] == ["lang-python"]
     assert meta["description"].startswith("karpathy/nanoGPT · Python ·")
     assert meta["description"].endswith("★42000")
+
+
+def test_derive_x_decodes_the_entities_x_escapes_in_a_posts_text():
+    """docs/plans/2026-12-07-reader-view-title-and-summary-back.md: X sends `>` as `&gt;`."""
+    meta = derive_x({"id": "1", "author": {"userName": "s", "name": "S"},
+                     "text": "firms are &gt;9 months behind &amp; it shows &lt;3"})
+    assert meta["description"] == "@s (S) · firms are >9 months behind & it shows <3"

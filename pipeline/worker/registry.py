@@ -23,6 +23,8 @@ SCRAPERS = "scrapers"
 # The line to the sharing service, which hands over the tool calls the web and agents ask for:
 # one per home that shares.
 LINE = "line"
+# The copy this Mac keeps of every reader view the library made, with its comments.
+PAGES = "pages"
 
 
 @dataclass(frozen=True)
@@ -62,5 +64,10 @@ RAILS: Mapping[str, RailSpec] = MappingProxyType({
     # asks.
     LINE: RailSpec(
         "mcp_server.line:run", "line.log", HOURLY, beside=True,
+    ),
+    # The copy of the reader views and their comments (`pipeline/sharing/page_snapshot.py`):
+    # one short pass, then again six hours on. A home with no token asks nothing.
+    PAGES: RailSpec(
+        "pipeline.sharing.page_snapshot:run", "pages.log", 6 * HOURLY,
     ),
 })

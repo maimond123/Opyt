@@ -609,7 +609,7 @@ _ZENODO_REC = {
 
 def test_zenodo_supplies_the_metadata_s2_could_not(monkeypatch):
     """S2 resolved 1 of 15 OpenAlex DOIs; Zenodo is the biggest group of the 404s. Without this the
-    Paper has no title, and every caller passing no `known=` mints `Untitled` — permanently."""
+    Paper has no title, and the paper mints as `Untitled` — permanently."""
     _zenodo(monkeypatch, _ZenodoResp(200, _ZENODO_REC))
     got = paper_lookup.zenodo_metadata(_ZENODO_PAPER)
     assert got["title"].startswith("Continuous Memory")
@@ -661,22 +661,23 @@ def test_a_non_zenodo_doi_never_spends_a_request(monkeypatch):
 
 
 def test_the_fallback_fires_only_when_there_is_no_body(monkeypatch):
-    """The cost gate. A caller that supplied `known=` (the frontier path) or an S2 that answered
-    fully leaves a BODY behind, and neither pays for a request."""
+    """The cost gate. An S2 that answered fully leaves a BODY behind, and pays for no other
+    request."""
     called = []
-    monkeypatch.setattr(paper_lookup, "fetch_s2_paper", lambda lookup: (None, paper_lookup.ABSENT))
-    monkeypatch.setattr(paper_lookup, "openalex_metadata", lambda paper: None)
+    monkeypatch.setattr(paper_lookup, "fetch_s2_paper",
+                        lambda lookup: ({"title": "S2 knew this",
+                                         "abstract": "and it had the abstract too"},
+                                        paper_lookup.FOUND))
+    monkeypatch.setattr(paper_lookup, "openalex_metadata", lambda paper: called.append(paper) or None)
     monkeypatch.setattr(paper_lookup, "zenodo_metadata", lambda paper: called.append(paper) or None)
-    ip.paper_from_url("https://doi.org/10.5281/zenodo.21921441", enrich=True,
-                      known={"title": "The finder already knew this",
-                             "abstract": "and it already had the abstract too"})
+    ip.paper_from_url("https://doi.org/10.5281/zenodo.21921441", enrich=True)
     assert called == []
 
 
 def test_an_s2_404_on_a_zenodo_doi_no_longer_mints_untitled(monkeypatch):
-    """The regression this closes, end to end through `paper_from_url`. Two of three paper callers
-    pass no `known=`, and `ingest_x_footprint` mints `author_referenced` atoms — human-attested —
-    so the bad row landed in the tier the KB is built on."""
+    """The regression this closes, end to end through `paper_from_url`. `ingest_x_footprint`
+    mints `author_referenced` atoms — human-attested — so the bad row landed in the tier the KB is
+    built on."""
     monkeypatch.setattr(paper_lookup, "fetch_s2_paper", lambda lookup: (None, paper_lookup.ABSENT))
     _openalex(monkeypatch, _FakeWorksAdapter(None))   # the wider index misses; Zenodo answers
     _zenodo(monkeypatch, _ZenodoResp(200, _ZENODO_REC))
@@ -848,14 +849,15 @@ def test_the_breaker_being_open_costs_no_request(monkeypatch):
 
 
 def test_openalex_empties_never_clobber(monkeypatch):
-    """The caller merges with `paper.update()`, so a null field in the record must not ERASE what
-    a `known=` caller already supplied. Empties are stripped before the merge."""
-    _s2_silent(monkeypatch)
+    """A null field in the record must not ERASE what S2 already supplied. Empties are stripped
+    before the merge."""
+    monkeypatch.setattr(paper_lookup, "fetch_s2_paper",
+                        lambda lookup: ({"abstract": "S2 already had this abstract."},
+                                        paper_lookup.FOUND))
     _openalex(monkeypatch, _FakeWorksAdapter({**_OA_WORK, "abstract_inverted_index": None,
                                               "best_oa_location": None}))
-    paper = ip.paper_from_url(_OA_URL, enrich=True,
-                              known={"abstract": "The finder already had this abstract."})
-    assert paper["abstract"] == "The finder already had this abstract."
+    paper = ip.paper_from_url(_OA_URL, enrich=True)
+    assert paper["abstract"] == "S2 already had this abstract."
     assert paper["title"].startswith("Through-Space-Conjugated")   # the fill still happened
     assert not paper.get("openAccessPdf")
 
@@ -1320,14 +1322,14 @@ def test_resolve_fulltext_fills_a_missing_title_from_the_pdf(monkeypatch):
 
 
 def test_a_title_that_is_already_known_is_never_overwritten(monkeypatch):
-    """Precedence: S2, `known=` and `_zenodo_metadata` all win. The pdf is the LAST source, used
-    only where nothing better exists."""
-    paper = ip.paper_from_url("https://repo.example.edu/docs/wp12941.pdf", enrich=False,
-                              known={"title": "What the finder already knew"})
+    """Precedence: S2 and every metadata fallback win. The pdf is the LAST source, used only
+    where nothing better exists."""
+    paper = ip.paper_from_url("https://repo.example.edu/docs/wp12941.pdf", enrich=False)
+    paper["title"] = "What a registry already said"
     monkeypatch.setattr(paper_pdf, "_download_pdf", lambda url: _pdf_with_title("A Worse Pdf Title"))
     monkeypatch.setattr(paper_pdf, "_pdf_bytes_to_text", lambda data: "a substantive body")
     ip.resolve_fulltext(paper)
-    assert paper["title"] == "What the finder already knew"
+    assert paper["title"] == "What a registry already said"
 
 
 def test_no_usable_pdf_title_leaves_the_paper_honestly_untitled(monkeypatch):
@@ -1452,8 +1454,8 @@ def test_a_registry_title_and_date_carry_no_source_mark(conn, monkeypatch):
     other = _pdf_with_page([("Another One Entirely", 18)] + _BODY)
     monkeypatch.setattr(paper_pdf, "_download_pdf", lambda url: other)
     monkeypatch.setattr(paper_pdf, "_pdf_bytes_to_text", lambda data: "a substantive body " * 50)
-    paper = ip.paper_from_url("https://repo.example.edu/docs/wp1.pdf", enrich=False,
-                              known={"title": _TITLE, "publicationDate": "2019-03-13"})
+    paper = {**ip.paper_from_url("https://repo.example.edu/docs/wp1.pdf", enrich=False),
+             "title": _TITLE, "publicationDate": "2019-03-13"}
     atom_id = ip.atomize_paper(conn, paper)
     payload = json.loads(conn.execute("SELECT json(payload) FROM atoms WHERE atom_id=?",
                                       (atom_id,)).fetchone()[0])
@@ -1604,35 +1606,16 @@ def test_an_ordinary_doi_is_untouched_by_the_fold():
     assert ip.paper_atom_id(p) == "paper:DOI:10.5281/zenodo.20719927"
 
 
-def test_known_metadata_survives_when_s2_has_never_heard_of_the_paper(monkeypatch):
-    """S2 resolved 1 of 15 OpenAlex DOIs. A 404 is `FETCH_ABSENT`, which
-    `atomize_paper` does not skip — so without this the finder's own title and abstract would be
-    discarded and a contentless atom frozen in permanently."""
-    monkeypatch.setattr(paper_lookup, "fetch_s2_paper", lambda lookup: (None, paper_lookup.ABSENT))
-    p = ip.paper_from_url("https://doi.org/10.5281/zenodo.20719927",
-                          known={"title": "Earned Trust", "abstract": "A study."})
-    assert (p["title"], p["abstract"]) == ("Earned Trust", "A study.")
 
 
-def test_a_null_from_s2_never_erases_metadata_the_caller_already_had(monkeypatch):
-    """S2 routinely answers with `abstract: null`. Its answer wins where it HAS one; a null is not
-    an answer, and letting it overwrite is the same contentless atom by a quieter route."""
-    monkeypatch.setattr(paper_lookup, "fetch_s2_paper",
-                        lambda lookup: ({"title": "S2's better title", "abstract": None,
-                                         "venue": "NeurIPS"}, paper_lookup.FOUND))
-    p = ip.paper_from_url("https://doi.org/10.5281/zenodo.20719927",
-                          known={"title": "Thin title", "abstract": "The finder's abstract."})
-    assert p["title"] == "S2's better title"           # S2 wins where it answered
-    assert p["abstract"] == "The finder's abstract."   # and never where it did not
-    assert p["venue"] == "NeurIPS"
 
 
 def test_a_supplied_abstract_stops_a_throttled_s2_fetch_from_skipping(conn, monkeypatch):
     """The skip's reason is that the atom would be written CONTENTLESS, so a paper carrying its
     own abstract is not the case it guards. Unauthenticated S2 allows ~1 req/s and 429s routinely
     (3 of 3 arXiv lookups, measured) — skipping these would burn the attempt cap and
-    reject real papers. Callers that pass no `known` are unaffected: they have no abstract at this
-    point in exactly the cases they did before, which the test above still pins."""
+    reject real papers. A paper read from a url has no abstract at this point in exactly the
+    cases it did before, which the test above still pins."""
     _stub_fulltext(monkeypatch, None)
     throttled = {**_PAPER, "abstract": "The finder's abstract.",
                  ip.S2_VERDICT: ip.FETCH_UNDETERMINED}
@@ -1640,43 +1623,10 @@ def test_a_supplied_abstract_stops_a_throttled_s2_fetch_from_skipping(conn, monk
     assert ip.atomize_paper(conn, throttled) == _ATOM
 
 
-def test_a_finders_open_pdf_reaches_the_fulltext_resolver(monkeypatch):
-    """The full-text seam, end to end through `known=`.
-
-    `_fulltext_pdf_urls` reads `openAccessPdf.url` and always has; the only new thing is WHERE
-    that url can come from. S2 does not index Zenodo or most institutional repositories, so for
-    those works the finder's own url is the only route to a body — measured: 25 of 39
-    non-arXiv OpenAlex results carry a PDF nothing else in this list can reach.
-    """
-    monkeypatch.setattr(paper_lookup, "fetch_s2_paper", lambda lookup: (None, paper_lookup.ABSENT))
-    p = ip.paper_from_url("https://doi.org/10.5281/zenodo.20719927",
-                          known={"title": "Earned Trust", "abstract": "A study.",
-                                 "openAccessPdf": {"url": "https://example.test/open.pdf"}})
-    assert paper_pdf.fulltext_pdf_urls(p) == ["https://example.test/open.pdf"]
 
 
-def test_s2s_own_pdf_still_wins_when_s2_answers_with_one(monkeypatch):
-    """`known` is the FALLBACK, not an override. Same rule as title and abstract: S2 wins where it
-    answers, and the finder's value survives only where it does not."""
-    monkeypatch.setattr(paper_lookup, "fetch_s2_paper",
-                        lambda lookup: ({"openAccessPdf": {"url": "https://s2.test/paper.pdf"}},
-                                        paper_lookup.FOUND))
-    p = ip.paper_from_url("https://doi.org/10.5281/zenodo.20719927",
-                          known={"title": "T", "abstract": "A",
-                                 "openAccessPdf": {"url": "https://example.test/open.pdf"}})
-    assert paper_pdf.fulltext_pdf_urls(p) == ["https://s2.test/paper.pdf"]
 
 
-def test_a_null_openaccesspdf_from_s2_does_not_erase_the_finders(monkeypatch):
-    """The nested-check case. The generic keep-ours loop tests `not out.get(k)`, which is False
-    for a truthy dict — `{"url": None}` is truthy at the top level and empty inside, so only the
-    nested check sees it. Without that, a resolved PDF is lost to an S2 field that says nothing."""
-    monkeypatch.setattr(paper_lookup, "fetch_s2_paper",
-                        lambda lookup: ({"openAccessPdf": {"url": None}}, paper_lookup.FOUND))
-    p = ip.paper_from_url("https://doi.org/10.5281/zenodo.20719927",
-                          known={"title": "T", "abstract": "A",
-                                 "openAccessPdf": {"url": "https://example.test/open.pdf"}})
-    assert paper_pdf.fulltext_pdf_urls(p) == ["https://example.test/open.pdf"]
 
 
 # ── the atom carries EVERY author, not just `who_id`'s first one ─────────────────
@@ -1766,9 +1716,8 @@ def test_s2_authors_from_openalex_omits_missing_and_empty_optional_fields():
         {"name": "Only Name"}, {"name": "Empty Values"}, {"name": "Id Only", "openalexId": "A1"}]
 
 
-def test_admission_and_paper_ingest_build_the_same_author_records(monkeypatch):
-    """The two callers of the conversion, on the same OpenAlex evidence, agree exactly."""
-    from pipeline.frontier import admit
+def test_paper_ingest_builds_the_author_records_from_openalex(monkeypatch):
+    """The conversion's caller, on OpenAlex evidence, gives exactly the converted records."""
     from pipeline.platforms.papers.openalex import openalex_authors
     rows = openalex_authors(_OA_WORK)
     expected = paper_lookup.s2_authors_from_openalex(rows)
@@ -1776,10 +1725,7 @@ def test_admission_and_paper_ingest_build_the_same_author_records(monkeypatch):
 
     _openalex(monkeypatch, _FakeWorksAdapter(_OA_WORK))
     from_ingest = paper_lookup.openalex_metadata({"externalIds": {"DOI": "10.1021/jacs.6c13064"}})
-    from_admit = admit.known_metadata({"payload": json.dumps({"authors": rows}), "title": "t",
-                                       "summary": "s", "published": "2026-09-02"})
     assert from_ingest["authors"] == expected
-    assert from_admit["authors"] == expected
 
 
 # ── lookup_identifier: one row per case ─────────────────────────────────────────

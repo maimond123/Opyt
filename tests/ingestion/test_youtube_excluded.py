@@ -12,6 +12,7 @@ from pipeline.platforms.x import profile as x_profile
 from pipeline.oracles.discovery import backlink
 from pipeline.oracles.discovery import probes
 from pipeline.oracles.discovery import shaping
+from pipeline.oracles.discovery import site_sample
 from pipeline.oracles.discovery import profile as dp
 
 
@@ -64,6 +65,7 @@ def test_discovery_drops_video_links_without_fetching_them(monkeypatch, seed, se
                 '<title>Alice</title><a href="https://youtube.com/@alice">video</a>'
                 '<a href="https://youtu.be/123">video</a>'))
         pytest.fail(f"Unexpected fetch: {url}")
+    monkeypatch.setattr(site_sample, "read", lambda url: site_sample.Sample(0, False))
 
     monkeypatch.setattr(probes.requests, "get", get)
     result = dp.discover_profile(seed, seed_type=seed_type)

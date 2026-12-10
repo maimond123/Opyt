@@ -112,10 +112,10 @@ def new_material_notice(conn, tour: Callable[[], dict] | None = None,
         pass      # fail-safe: the tour is the most droppable half of the notice
 
     notice["host_note"] = (
-        "⚠️ LEAD WITH THIS — there is real material in their knowledge base and nobody has told "
+        "⚠️ LEAD WITH THIS — there is real material in their library and nobody has told "
         "them what is in it. Say what is there before anything else, and before asking what they "
         "want to do next: the counts, who is most represented, what it covers, what surprised "
-        "you. `aggregate()` and `search()` will give you the detail to say it with. Do NOT ask "
+        "you. `search(count=True)` and `search()` will give you the detail to say it with. Do NOT ask "
         "permission to describe it and do NOT offer a tour — they asked for a library and it is "
         "here, so talking about it IS the answer. Say what IS in the store, never that it just "
         "arrived: some of this may have landed days ago and only be reaching them now.")

@@ -69,15 +69,20 @@ def test_preview_writes_nothing_and_confirm_removes_the_source_for_good(conn):
     assert "substack" not in _pair_types(conn)
 
 
-def test_a_site_her_bio_still_names_is_not_registered_again(conn):
-    """The real path: her X attests the blog on its own, so it stays in her cluster after the
-    removal. Being in the cluster must not mean being pulled."""
-    assert "blog" in _pair_types(conn)                   # a starting pair, no review row
-    assert forget_source.forget(conn, BLOG, confirm=True)["status"] == "forgotten"
+def test_a_site_her_bio_names_is_a_link_and_forgetting_it_holds(conn):
+    """The real path: her X attests the blog on its own, so it is in her cluster. She was not
+    added from it, so it is a link (a `site` row), never registered; forgetting the link
+    dismisses it and her cluster keeps it."""
     assert "blog" not in _pair_types(conn)
+    with conn:
+        review_items.write_found(conn, "x:user:1", [{"source_type": "blog", "url": BLOG,
+                                                    "kind": review_items.SITE,
+                                                    "status": review_items.ADDED}])
+    assert forget_source.forget(conn, BLOG, confirm=True)["status"] == "forgotten"
     resolve.resolve_entities(conn)
     pairs.seed_from_entities(conn)
     assert "blog" not in _pair_types(conn)
+    assert ("blog", review_items.source_key(BLOG)) in review_items.dismissed_keys(conn, "x:user:1")
     assert schema.current_canonical(conn, "blog:alice.blog") == schema.current_canonical(
         conn, "x:user:1")                               # still hers, just not pulled
     assert "substack" in _pair_types(conn)               # her other sources keep going
@@ -152,3 +157,32 @@ def test_the_consent_says_what_goes_and_what_stays():
     assert drop[1].startswith("3 atoms from it are deleted")
     assert drop[2].startswith("2 atoms the user saved themselves")
     assert "served copy" in drop[-1]
+
+
+def test_a_github_account_walked_before_2026_12_05_is_forgotten_with_its_repos(conn):
+    """Nikunj's shape: an added GitHub account, its refresh row and first-pull row, and repos its
+    walk stored. It no longer joins her cluster, and forgetting it still takes all of that away,
+    leaving a repo someone else's post linked."""
+    gh = "https://github.com/alice"
+    with conn:
+        review_items.write_found(conn, "x:user:1", [{"source_type": "github", "url": gh,
+                                                    "status": review_items.ADDED}])
+        conn.execute("INSERT INTO found_sources (canonical_id, source_type, url, found_at, "
+                     "pulled_at) VALUES ('x:user:1', 'github', ?, '2026-10-10', '2026-10-11')",
+                     (gh,))
+    registry.upsert_source(conn, registry.SourceRow("x:user:1", "github", "alice"))
+    schema.upsert_entity(conn, "github:alice", name="alice")
+    _add(conn, "github:alice/tool", "github", "artifact", "github:alice", [], "alice tool")
+    _add(conn, "github:python/cpython", "github", "artifact", "github:python", [], "cpython",
+         entry_mode="author_referenced")
+    resolve.resolve_entities(conn)
+    assert schema.current_canonical(conn, "github:alice") == "github:alice"
+
+    out = forget_source.forget(conn, gh, confirm=True, delete_atoms=True)
+
+    assert out["status"] == "forgotten" and out["atoms_deleted"] == 1
+    assert "github" not in _pair_types(conn)
+    assert not [f for f in found.list_found(conn) if f.source_type == "github"]
+    assert ("github", review_items.source_key(gh)) in review_items.dismissed_keys(conn, "x:user:1")
+    left = {r[0] for r in conn.execute("SELECT atom_id FROM atoms WHERE source_type='github'")}
+    assert left == {"github:python/cpython"}

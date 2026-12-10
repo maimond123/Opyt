@@ -1,8 +1,9 @@
 """
 opyt_core/credentials_registry.py — the list of credentials OPYT knows how to use.
 
-One row per credential; adding a key is adding a row here, and nothing else. `KNOWN`,
-`SERVICES` and `PROVIDER_ENV` are derived views at the bottom, not copies.
+One row per credential; adding a key is adding a row here, and nothing else. `KNOWN` and
+`SERVICES` are derived views at the bottom, not copies. A key left in ~/.opyt/.env that has no row
+here (`OPENROUTER_API_KEY`, since 2026-12-05) is never read.
 
 Imports nothing but `dataclasses`: `opyt_core/keys.py` depends on it and must stay cheap.
 """
@@ -17,7 +18,6 @@ class Credential:
 
     env: str                        # the identity: the environment variable name
     service: str                    # the short alias callers use: get_credential("github")
-    provider: str | None = None     # LLM providers only; None for everything else
     tier: str = "optional"          # required | optional — decides missing-key severity
     purpose: str = ""               # one line: what stops working without it
     signup_url: str = ""            # a user with a missing key needs the link, not just the name
@@ -29,15 +29,6 @@ class Credential:
 
 # Order is the order a user sees in `opyt-keys --list`: required first, then optional.
 REGISTRY: tuple[Credential, ...] = (
-    Credential(
-        env="OPENROUTER_API_KEY",
-        service="openrouter",
-        provider="openrouter",
-        tier="optional",
-        purpose="runs image reading (charts in posts) during ingest. Without it Opyt runs "
-                "free and reads no images; search is by keyword either way",
-        signup_url="https://openrouter.ai/keys",
-    ),
     Credential(
         env="GITHUB_TOKEN",
         service="github",
@@ -56,7 +47,7 @@ REGISTRY: tuple[Credential, ...] = (
         # Only for the person publishing a knowledge base; a reader's token lives in their peers
         # registry, not `.env`.
         purpose="uploads your export to the service that hosts it for other people to query; "
-                "without it your knowledge base stays on your own disk and only readers you "
+                "without it your library stays on your own disk and only readers you "
                 "hand the file to can read it",
         # The token comes from whoever runs the service, so the link is to standing one up.
         signup_url="https://github.com/maimond123/Opyt",
@@ -87,7 +78,6 @@ REGISTRY: tuple[Credential, ...] = (
 
 KNOWN: tuple[str, ...] = tuple(c.env for c in REGISTRY)
 SERVICES: dict[str, str] = {c.service: c.env for c in REGISTRY}
-PROVIDER_ENV: dict[str, str] = {c.provider: c.env for c in REGISTRY if c.provider}
 
 
 def by_service(service: str) -> Credential | None:

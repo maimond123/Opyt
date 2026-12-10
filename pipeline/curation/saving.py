@@ -1,18 +1,17 @@
-"""The run every saved-post source shares: the units it owes and when it is next due, its image
-cache, and the lease check before its write.
+"""The run every saved-post source shares: the units it owes and when it is next due, the stored
+image reads it renders with, and the lease check before its write.
 
 Each source keeps only what differs: X's version check and conversation mark
 (`bookmarks.SavedXPosts`), Substack's body fetch, publication host and outage
 (`substack_saved.SavedSubstackPosts`).
 """
 
-from contextlib import contextmanager
 from datetime import datetime
-from typing import Callable, Iterator
+from typing import Callable
 
 from opyt_core.paths import opyt_home
 from pipeline.curation import saved_items
-from pipeline.image_cache import load_image_cache, save_image_cache
+from pipeline.kb.image_reads import load_image_cache
 from pipeline.worker.quota_loop import retries
 from pipeline.worker.quota_loop.source import Changed, Item, Unit
 
@@ -33,16 +32,9 @@ def next_due(conn, platform: str) -> datetime | None:
     return retries.earliest_retry(s.retry for s in saved_items.owed(conn, platform))
 
 
-@contextmanager
-def image_cache() -> Iterator[dict]:
-    """The image cache for one unit, merged back into what is on disk afterwards, so two sources
-    describing images at once keep each other's entries."""
-    home = opyt_home()
-    cache = load_image_cache(home)
-    try:
-        yield cache
-    finally:
-        save_image_cache(home, {**load_image_cache(home), **cache})
+def image_cache() -> dict:
+    """The stored image reads (`kb/image_reads.py`) one unit renders with."""
+    return load_image_cache(opyt_home())
 
 
 def require_lease(lease_lost: Callable[[], bool]) -> None:

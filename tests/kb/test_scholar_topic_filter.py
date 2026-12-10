@@ -147,27 +147,6 @@ def test_the_refresh_pulls_through_the_stored_filter(conn, monkeypatch):
 
 # ── the count-first ask ─────────────────────────────────────────────────────────
 
-def test_the_year_counts_are_reported_through_the_stored_filter(conn, monkeypatch):
-    """Once a user has narrowed, every number read back to them has to describe the pull that
-    will run. Reporting 928 against a filter that takes 128 breaks the one thing counts are for."""
-    cid = _scholar_oracle(conn)
-    pairs.seed_from_entities(conn, [cid])
-    registry.set_topic_filter(conn, cid, "A5043841592", ["T10404"])
-    y = date.today().year
-    passed = {}
-
-    def _counts(self, oid, *, topics=None):
-        passed["topics"] = topics
-        return {y: 4, y - 1: 6}
-
-    monkeypatch.setattr(openalex.OpenAlexClient, "year_counts", _counts)
-
-    out = topics.scholar_year_counts(conn, cid)
-
-    assert passed["topics"] == "T10404"
-    assert out["total"] == 10 and out["topics"] == "T10404"
-
-
 def test_the_topic_ask_shows_a_bounded_list_and_states_the_rest(conn, monkeypatch):
     """174 subjects is not a list a host can read aloud. The bound is on display only — nothing
     is dropped from the pull by not being named, because everything stays selected."""
@@ -181,12 +160,11 @@ def test_the_topic_ask_shows_a_bounded_list_and_states_the_rest(conn, monkeypatc
     assert len(out["topics"]) == topics.TOPIC_SHOW
     assert out["more"] == 40 - topics.TOPIC_SHOW
     assert out["n_topics"] == 40
-    assert out["selected"] is None
 
 
-def test_a_failed_count_leaves_the_ingest_unfiltered_rather_than_blocked(conn, monkeypatch):
-    """Fail-safe in the WIDE direction. A count is what makes the question better; it must never
-    be what makes it impossible, and it must never silently narrow a pull."""
+def test_a_failed_count_returns_no_list(conn, monkeypatch):
+    """Fail-safe: a failed count is no list, never an error; the caller says it could not be
+    fetched."""
     cid = _scholar_oracle(conn)
 
     def _boom(self, oid):
@@ -195,22 +173,6 @@ def test_a_failed_count_leaves_the_ingest_unfiltered_rather_than_blocked(conn, m
     monkeypatch.setattr(openalex.OpenAlexClient, "topic_counts", _boom)
 
     assert topics.scholar_topic_counts(conn, cid) is None
-
-
-def test_the_topic_list_is_not_narrowed_by_what_is_already_selected(conn, monkeypatch):
-    """This is the list the user picks from. Filtering it to their current choice would hide
-    every subject they might add back."""
-    cid = _scholar_oracle(conn)
-    pairs.seed_from_entities(conn, [cid])
-    registry.set_topic_filter(conn, cid, "A5043841592", ["T1"])
-    monkeypatch.setattr(openalex.OpenAlexClient, "topic_counts",
-                        lambda self, oid: [{"id": "T1", "name": "a", "count": 9},
-                                           {"id": "T2", "name": "b", "count": 4}])
-
-    out = topics.scholar_topic_counts(conn, cid)
-
-    assert [t["id"] for t in out["topics"]] == ["T1", "T2"]
-    assert out["selected"] == ["T1"]
 
 
 # ── the venue root ──────────────────────────────────────────────────────────────
@@ -269,7 +231,7 @@ def test_a_venue_mints_the_same_entity_shape_a_researcher_does(conn, monkeypatch
                         lambda self, n: [{"id": "https://openalex.org/S4393918830",
                                           "display_name": "ChemRxiv", "works_count": 63600}])
 
-    cid = identify.resolve_handle(conn, "https://chemrxiv.org")
+    cid = identify.mint(conn, "https://chemrxiv.org")
 
     assert cid == "openalex:S4393918830"
     assert pairs.pair_from_member(schema.get_entity(conn, cid)) == ("openalex", "S4393918830")
@@ -307,7 +269,7 @@ def test_a_personal_site_is_still_a_blog(conn, monkeypatch):
     only narrows the blog path where it should."""
     monkeypatch.setattr(openalex.OpenAlexClient, "sources_by_name", lambda self, n: [])
 
-    cid = identify.resolve_handle(conn, "https://simonwillison.net")
+    cid = identify.mint(conn, "https://simonwillison.net")
 
     assert cid.startswith("blog:")
 
@@ -325,8 +287,11 @@ def _confirm(conn, monkeypatch, handle):
     return admit.confirm_picks(conn, canonical_ids=None, add_handles=[handle])
 
 
-def _venue_via_confirm(conn, monkeypatch, host="https://chemrxiv.org"):
-    """Confirm a venue through `add_handles`, with the OpenAlex lookup stubbed."""
+def _venue_via_confirm(conn, monkeypatch, host="https://chemrxiv.org",
+                       topic_counts=lambda self, oid: []):
+    """Confirm a venue through `add_handles`, with the OpenAlex lookups stubbed: the venue, and
+    its subject list (`topic_counts`, none by default)."""
+    monkeypatch.setattr(openalex.OpenAlexClient, "topic_counts", topic_counts)
     monkeypatch.setattr(identify, "openalex_root",
                         lambda ref: {"openalex_id": "S4393918830", "name": "ChemRxiv",
                                      "works": 63565})
@@ -343,7 +308,6 @@ def test_confirming_a_venue_by_handle_says_it_is_a_venue(conn, monkeypatch):
     entry = out["confirmed"][0]
     assert entry["canonical_id"] == "openalex:S4393918830"
     assert entry["needs_topics"] is True
-    assert "add_oracle" in entry["note"], "the note must name the door that has the counts"
     from pipeline.oracles import asks
     assert asks.ask_for(conn, entry["canonical_id"]).scholar_from is None, (
         "confirmed, with no paper ask until topics are given (ruled, David, 2026-10-04)")
@@ -389,37 +353,59 @@ def test_an_unreadable_registry_still_warns(conn, monkeypatch):
     assert out["confirmed"][0]["needs_topics"] is True
 
 
-def test_the_venue_preview_says_nothing_is_pulled_until_subjects_are_chosen(conn, monkeypatch):
-    """The preview must not say confirm with no subjects "pulls the venue unfiltered and stops at
-    2000 papers": a venue gets no paper ask until subjects are chosen, and no cap exists on the
-    walk."""
-    from pipeline.oracles import preview
-    monkeypatch.setattr(identify, "openalex_root",
-                        lambda ref: {"openalex_id": "S4393918830", "name": "ChemRxiv",
-                                     "works": 63565})
-    monkeypatch.setattr(preview, "topic_counts_for_id", lambda oid: None)
-    monkeypatch.setattr(connections, "_connected_x", lambda: False)
-    note = preview.of(conn, "https://chemrxiv.org", None, None, None)["note"]
-    assert "unfiltered" not in note and "stops at" not in note and "2000" not in note
-    assert "63565" in note and "until" in note
-
-
 def test_a_venue_confirmed_by_handle_names_no_pull_cap(conn, monkeypatch):
     """The confirm note must not quote a per-pull cap nothing applies."""
     note = _venue_via_confirm(conn, monkeypatch)["confirmed"][0]["note"]
     assert "2000" not in note and "one pull can hold" not in note
 
 
-@pytest.mark.parametrize("preset", ["since_last", "1y"])
-def test_the_add_oracle_preview_answers_any_x_preset(conn, monkeypatch, preset):
-    """With X connected the preview must not call `windows.since('x', …)`, which raises on
-    `since_last` (the documented top-up) and on an unknown preset."""
-    from pipeline.oracles import preview
-    monkeypatch.setattr(connections, "_connected_x", lambda: True)
-    monkeypatch.setattr(identify, "fetch_x_identity",
-                        lambda ref: {"user_id": "5", "handle": "someone", "display_name": "S"})
-    out = preview.of(conn, "@someone", None, preset, None)
-    if preset == "1y":
-        assert "Nothing was written" in out["error"]
-    else:
-        assert "since_last" in out["lookback"]["x"] and "x_since" not in out["lookback"]
+# ── a venue's subjects, chosen from confirm's answer (2026-12-06-one-way-to-add-an-oracle.md) ──
+
+_SUBJECTS = [{"id": "T10404", "name": "Catalysis", "count": 900},
+             {"id": "T11611", "name": "Polymers", "count": 400}]
+
+
+def test_confirming_a_venue_returns_its_subject_list_and_the_next_call(conn, monkeypatch):
+    """The venue gets no papers until subjects are chosen, so the list to choose from comes back
+    with the confirm, and the note names the ingest that takes the choice."""
+    entry = _venue_via_confirm(conn, monkeypatch,
+                               topic_counts=lambda self, oid: _SUBJECTS)["confirmed"][0]
+
+    assert [t["id"] for t in entry["scholar_topics"]["topics"]] == ["T10404", "T11611"]
+    assert entry["scholar_topics"]["openalex_id"] == "S4393918830"
+    assert "oracle(action='ingest', canonical_ids=['openalex:S4393918830'])" in entry["note"]
+
+
+def test_a_429_from_openalex_still_confirms_the_venue_and_says_so(conn, monkeypatch):
+    """OpenAlex refuses with 429 once its daily limit is spent (seen 2026-12-05 and -06). The
+    venue is confirmed anyway, and the note says the list could not be fetched and how to ask
+    again."""
+    def _limit(self, oid):
+        raise openalex.SourceError("OpenAlex answered HTTP 429")
+    out = _venue_via_confirm(conn, monkeypatch, topic_counts=_limit)
+    entry = out["confirmed"][0]
+
+    assert roster.on_roster(conn, "openalex:S4393918830")
+    assert "scholar_topics" not in entry
+    assert "could not be fetched" in entry["note"] and "without `scholar_topics`" in entry["note"]
+
+
+def test_ingest_without_subjects_asks_again_and_with_them_pulls_only_those(conn, monkeypatch):
+    """`ingest` with no subjects re-asks with the list; with the chosen ids it stores them on the
+    venue's pair, where every pull reads them, and records the paper ask the venue was held
+    from."""
+    from pipeline.oracles import asks
+    _venue_via_confirm(conn, monkeypatch, topic_counts=lambda self, oid: _SUBJECTS)
+    cid = "openalex:S4393918830"
+
+    again = admit.ask_again(conn, canonical_ids=[cid], force=False, x_lookback=None,
+                            web_lookback=None)
+    assert [v["canonical_id"] for v in again["needs_topics"]] == [cid]
+    assert again["needs_topics"][0]["scholar_topics"]["topics"] == _SUBJECTS
+
+    chosen = admit.ask_again(conn, canonical_ids=[cid], force=False, x_lookback=None,
+                             web_lookback=None, scholar_topics=["T10404"])
+
+    assert chosen["needs_topics"] == []
+    assert registry.topic_filter_for(conn, cid, "S4393918830") == "T10404"
+    assert asks.ask_for(conn, cid).scholar_from is not None

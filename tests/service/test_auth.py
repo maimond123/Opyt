@@ -15,7 +15,7 @@ from tests.service.conftest import LABEL
 
 
 def test_a_read_with_no_token_is_refused(svc):
-    for path in ("search", "open", "aggregate"):
+    for path in ("search", "open"):
         r = svc.client.post(f"/v1/kb/{svc.owner}/{path}", json={"query": "x", "atom_id": "x"})
         assert r.status_code == 401, path
 

@@ -1,4 +1,4 @@
-"""Behavior pins for the blog read helpers (harvest_links_from, harvest_hub_links, _fetch_article).
+"""Behavior pins for the blog read helper `_fetch_article`.
 Network is stubbed at ``requests.get``; trafilatura's extract/metadata are stubbed for
 _fetch_article. These freeze today's output so a pure move that changes it fails here."""
 from __future__ import annotations
@@ -38,91 +38,6 @@ def _serve(monkeypatch, pages):
 
     monkeypatch.setattr(ing.requests, "get", fake_get)
     return seen
-
-
-# ── harvest_links_from ───────────────────────────────────────────────────────
-
-def test_harvest_links_from_tags_via_and_dedups_first_page_wins(monkeypatch):
-    seen = _serve(monkeypatch, {
-        "https://a.com/": _Resp(text='<a href="/p1">One</a> <a href="https://other.org/x">Ext</a>'),
-        "https://a.com/blog": _Resp(text='<a href="p2">Two</a> <a href="https://a.com/p1">Again</a>'),
-    })
-    out = ing.harvest_links_from(["https://a.com/", "https://a.com/blog"])
-    assert out == [
-        {"url": "https://a.com/p1", "anchor": "One", "via": "https://a.com/"},
-        {"url": "https://other.org/x", "anchor": "Ext", "via": "https://a.com/"},
-        {"url": "https://a.com/p2", "anchor": "Two", "via": "https://a.com/blog"},
-    ]
-    assert [s["url"] for s in seen] == ["https://a.com/", "https://a.com/blog"]
-    assert all(s["timeout"] == 15 and s["headers"] == {"User-Agent": _UA} for s in seen)
-
-
-def test_harvest_links_from_skips_non_200_empty_and_raising_pages(monkeypatch):
-    _serve(monkeypatch, {
-        "https://a.com/500": _Resp(status=500, text='<a href="/x">X</a>'),
-        "https://a.com/empty": _Resp(text=""),
-        "https://a.com/boom": ConnectionError("down"),
-        "https://a.com/ok": _Resp(text='<a href="/y">Y</a>'),
-    })
-    out = ing.harvest_links_from(["https://a.com/500", "https://a.com/empty",
-                                  "https://a.com/boom", "https://a.com/ok"])
-    assert out == [{"url": "https://a.com/y", "anchor": "Y", "via": "https://a.com/ok"}]
-
-
-def test_harvest_links_from_drops_fragments_and_non_nav_schemes(monkeypatch):
-    html = ('<a href="#top">Top</a><a href="mailto:x@y.z">Mail</a><a href="tel:1">Tel</a>'
-            '<a href="javascript:void(0)">JS</a><a>none</a><a href="//cdn.b.com/p">Proto</a>'
-            '<a href="/n"><span>Nested</span> <b>text</b></a>')
-    _serve(monkeypatch, {"https://a.com/x/": _Resp(text=html)})
-    assert ing.harvest_links_from(["https://a.com/x/"]) == [
-        {"url": "https://cdn.b.com/p", "anchor": "Proto", "via": "https://a.com/x/"},
-        {"url": "https://a.com/n", "anchor": "Nested text", "via": "https://a.com/x/"},
-    ]
-
-
-def test_harvest_links_from_resolves_against_each_page(monkeypatch):
-    _serve(monkeypatch, {"https://a.com/writings/": _Resp(text='<a href="essay-1">E</a>')})
-    out = ing.harvest_links_from(["https://a.com/writings/"])
-    assert out == [{"url": "https://a.com/writings/essay-1", "anchor": "E",
-                    "via": "https://a.com/writings/"}]
-
-
-def test_harvest_links_from_empty_page_list(monkeypatch):
-    seen = _serve(monkeypatch, {})
-    assert ing.harvest_links_from([]) == []
-    assert seen == []
-
-
-# ── harvest_hub_links ────────────────────────────────────────────────────────
-
-def test_harvest_hub_links_probes_homepage_then_index_paths(monkeypatch):
-    seen = _serve(monkeypatch, {
-        "https://a.com": _Resp(text='<a href="/p1">Home link</a>'),
-        "https://a.com/archive": _Resp(text='<a href="/p1">Dup</a><a href="/p2">Archived</a>'),
-    })
-    out = ing.harvest_hub_links("https://a.com/")
-    assert [s["url"] for s in seen] == [
-        "https://a.com", "https://a.com/archive", "https://a.com/blog", "https://a.com/posts",
-        "https://a.com/writing", "https://a.com/articles", "https://a.com/essays",
-        "https://a.com/notes",
-    ]
-    assert out == [
-        {"url": "https://a.com/p1", "anchor": "Home link", "via": "https://a.com"},
-        {"url": "https://a.com/p2", "anchor": "Archived", "via": "https://a.com/archive"},
-    ]
-
-
-@pytest.mark.parametrize("base", ["", None, "/", "///"])
-def test_harvest_hub_links_blank_base_fetches_nothing(monkeypatch, base):
-    seen = _serve(monkeypatch, {})
-    assert ing.harvest_hub_links(base) == []
-    assert seen == []
-
-
-def test_harvest_hub_links_all_fail_is_empty(monkeypatch):
-    seen = _serve(monkeypatch, {})              # every probe 404s
-    assert ing.harvest_hub_links("https://a.com") == []
-    assert len(seen) == 1 + len(ing.HUB_INDEX_PATHS)
 
 
 # ── _fetch_article ───────────────────────────────────────────────────────────

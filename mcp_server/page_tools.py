@@ -1,8 +1,9 @@
 """
-mcp_server/page_tools.py — `reader_view`: an answer and its sources, on one private page.
+mcp_server/page_tools.py — `reader_view`: an answer and its sources, on one private page; and
+`reader_views`: every page this library made.
 
-The flow is `pipeline/sharing/page.py`; the service draws the page (`service/pages/`). The
-connector offers the same tool over the caller's served copy (`service/connector.py`).
+The flow is `pipeline/sharing/page.py`; the service draws and keeps the page (`pages/`). The
+connector offers the same two tools over the caller's served copy (`service/connector.py`).
 """
 from __future__ import annotations
 
@@ -39,8 +40,8 @@ def register_page_tools(mcp) -> None:
         the user's own library; an id from someone else's shared library is left out.
 
         Making a reader view uploads those items, and nothing else of the library, to Opyt's
-        server. Anyone holding the link can read it and comment on it. It is deleted 90 days
-        after it was last opened.
+        server. Anyone holding the link can read it and comment on it. It is kept until the user
+        takes it down.
 
         Args:
             atom_ids: the items, each the `atom_id` of a search hit or an open result. At most 50.
@@ -48,8 +49,8 @@ def register_page_tools(mcp) -> None:
             note: optional, a sentence or two shown under the title, such as the question asked.
             answer: your answer in markdown, citing the items with their `cite` links. Optional:
                 leave it out for a page of sources alone.
-            delete: a reader view's link, to take it down now instead of when it expires. The
-                other arguments are then ignored.
+            delete: a reader view's link, to take it down now. The other arguments are then
+                ignored.
 
         Returns {status, message, ...}: `made` with `url` (and `missing`, ids not in the
         library), `deleted`, `not_found` or `failed`.
@@ -57,3 +58,19 @@ def register_page_tools(mcp) -> None:
         if delete:
             return page_flow.delete(delete)
         return page_flow.make(atom_ids or [], title, note, answer)
+
+    @mcp.tool(annotations={"title": "Your reader views", "readOnlyHint": True,
+                           "destructiveHint": False, "idempotentHint": True,
+                           "openWorldHint": True})
+    def reader_views() -> dict:
+        """The reader views this library has made, from this Mac or the user's phone, newest
+        first: each page's link, title, the day it was made, how many comments it has, and its
+        sources (`kind`, `title`, `url`; `kind` is `paper` for a paper).
+
+        Use it when the user asks what they have rendered, read or commented on in reader view:
+        "which papers have I rendered?", "my reader views", "the page about rollups", "the one
+        Sam commented on". To make a new page, use `reader_view`.
+
+        Returns {status, message, pages}, or `failed` with the reason.
+        """
+        return page_flow.listing()

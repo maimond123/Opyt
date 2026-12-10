@@ -6,6 +6,8 @@ takes the one step the phase and the `source` word call for (`phase.next_step`).
 """
 from __future__ import annotations
 
+import time
+
 from pipeline.onboarding import (connect, handoff, kickoff, optional_keys, phase, roots,
                                  worker_check)
 from pipeline.onboarding.phase import Step
@@ -25,6 +27,7 @@ def onboard(source: str | None, start: str | None) -> dict:
 
 
 def _answer(source: str | None, start: str | None) -> dict:
+    started = time.monotonic()
     if (refused := worker_check.refuse_off_macos()) is not None:
         return refused
     # A sign-in window was opened and the user is back: wait for the login to reach the disk
@@ -63,6 +66,12 @@ def _answer(source: str | None, start: str | None) -> dict:
     if step is Step.CURATION and (held := connect.hold_if_not_ready(state)) is not None:
         return held
 
+    extra = kickoff.start_work(state)
+    # A first read takes a minute or two: wait for it here rather than send the host away, but
+    # only while the worker that does it is running.
+    if step is Step.CURATION and worker_check.cached_report().get("ok"):
+        state = phase.wait_for_curation(state, started + phase.WAIT_S)
+
     # What landed while nobody was looking (an Oracle pull's milestones, new material) rides
     # this handoff through the server's rider flow (`mcp_server/riders.py`).
-    return handoff.answer(state, kickoff.start_work(state))
+    return handoff.answer(state, extra)

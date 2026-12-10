@@ -1,25 +1,22 @@
 # OPYT — Claude Code plugin
 
 Bundles the OPYT Claude Code integration into one installable unit: the `Opyt` MCP server and its
-fifteen knowledge tools.
+twelve tools.
 
 | | tool | what it does |
 |---|---|---|
-| **read** | `search` | route to the most relevant atoms — returns POINTERS, not content |
+| **read** | `search` | route to the most relevant atoms — returns POINTERS, not content; with a date range and no query, the newest items in it; `count=True` counts a slice of the store instead |
 | | `open` | follow a pointer and return the stored raw text (call this before citing anything) |
-| | `aggregate` | counts and coverage over a slice of the store |
-| | `look` | search X, Substack, arXiv, OpenAlex and GitHub now for a few named things; saves nothing |
+| | `look` | search X now, or Substack, arXiv, OpenAlex and GitHub when named, for a few named things; saves nothing |
 | **grow** | `hopper` | save any URL as an atom — the one manual "keep this" path |
-| | `latest` | what arrived since you last looked, and why each item is there |
-| | `watch` | follow a topic, and be told when something new on it appears |
 | | `oracle` | choose who to trust, from people you already curate |
-| | `add_oracle` | add one person as a trusted source |
-| **share** | `share` | publish your store and mint an invite link |
-| | `accept` | register a knowledge base somebody shared with you |
+| **share** | `share` | publish your store and mint an invite link, a link for your own agent, or connect your claude.ai and ChatGPT |
+| | `accept` | register a library somebody shared with you |
 | | `unshare` | cut off one reader, or everyone plus the served copy |
-| | `reader_view` | the sources behind an answer on one private page, in full; deleted 90 days after it was last opened |
+| | `reader_view` | the sources behind an answer on one page, in full, kept on your Mac until you take it down; shared on request |
+| | `reader_views` | every reader view you have made, with its sources and how many comments it has |
 | **setup** | `onboard` | set up OPYT on this machine — call this first on a fresh install |
-| | `forget` | remove one atom, or end an Oracle subscription |
+| | `forget` | remove atoms, end an Oracle subscription, or drop one of an Oracle's sources |
 
 Tools appear as `mcp__Opyt__*`.
 
@@ -80,10 +77,10 @@ install work?". A fresh user starts with no tracked people; you don't inherit th
 
 `~/.opyt/opyt.db` is created on demand the first time anything opens the store for writing.
 
-Growing a corpus needs **one** account: OpenRouter, which `onboard` walks you through — a browser
-tab, one click, nothing to paste. It pays for the classifier and the image reads.
-The key lands in `~/.opyt/.env`. Never paste one into the chat; `onboard` opens a local page for
-that.
+Growing a corpus needs no model account: Opyt calls no model. The optional keys (GitHub,
+OpenAlex) only make linked code and papers arrive faster; `onboard` offers them when they would
+help, and a key lands in `~/.opyt/.env`. Never paste one into the chat; `onboard` opens a local
+page for that.
 
 **X needs no key and there is no way to supply one.** Every X read — your bookmarks, an Oracle's
 timeline, a single post, a profile — runs on OPYT's persistent x.com profile. Call
@@ -94,7 +91,7 @@ normal browser profiles for X.
 Connect X and your Lists, following and likes become people to screen; connect Substack with
 `onboard(source='substack')` and your subscriptions do the same. Neither is needed: name writers
 yourself with `oracle(action='confirm', add_handles=[...])`, which takes any http URL and not just
-an X handle, or follow a topic with `watch`. Answer
+an X handle. Answer
 `onboard(source='skip')` to set it up later; setup finishes either way.
 
 Search needs no key at all: it matches the words of each item, whole, and calls no model.
@@ -110,18 +107,18 @@ The MCP tools work without this — it only lights up the `opyt-keys` CLI.
 ## What runs in the background
 
 A resident process, `opyt-worker`, runs the catch-up rails — keeping your trusted sources
-current, running standing research queries, pulling new bookmarks. `onboard` installs it on macOS
-and macOS starts it at login; it runs whether or not a session is open. Each
-rail comes due hourly at most (ten minutes for the Oracle refresh) and decides for itself whether
-there is anything to do, so most passes exit immediately.
+current, pulling new bookmarks. `onboard` installs it on macOS
+and macOS starts it at login; it runs whether or not a session is open. The pulls run in one
+process that wakes when a tool asks for work, and at least every fifteen minutes, and decides
+for itself whether there is anything to do, so most passes exit immediately.
 
 A rail becomes active when something gives it work — you connect a platform during `onboard`,
-you confirm an Oracle, you share your knowledge base, you follow a topic. A fresh
+you confirm an Oracle, you share your library. A fresh
 install schedules nothing, so nothing runs and nothing is spent.
 
 Nothing asks first. Connecting X or Substack imports the posts you saved there and keeps them
-current; confirming an Oracle keeps that person current. Some of that spends model credit, and
-some of it reads the session you connected. `onboard`'s X-connect action opens OPYT's separate
+current; confirming an Oracle keeps that person current. Some of that reads the session you
+connected. `onboard`'s X-connect action opens OPYT's separate
 persistent profile and never scans your normal browser profiles.
 
 ## Notes / known edges

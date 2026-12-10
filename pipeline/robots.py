@@ -52,6 +52,10 @@ class Refused(requests.RequestException):
     """robots.txt disallows the URL, or could not be read."""
 
 
+class Disallowed(Refused):
+    """robots.txt was read and closes the URL: no later read will open it."""
+
+
 @dataclass(frozen=True)
 class Rule:
     allow: bool
@@ -187,4 +191,4 @@ def check(url: str, user_agent: str) -> None:
         raise Refused(f"robots.txt unreachable for {origin}")
     if not allows(rules, url, agents(user_agent)):
         log(f"  [robots] disallowed for {user_agent!r}: {url}")
-        raise Refused(f"robots.txt disallows {url}")
+        raise Disallowed(f"robots.txt disallows {url}")

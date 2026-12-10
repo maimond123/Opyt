@@ -39,9 +39,8 @@ def _queue_curation_walk() -> dict:
     if not _wake_scrapers():
         return {"status": "not_queued"}
     return {"status": "queued",
-            "host_note": ("The people this user already follows are not ready to choose from "
-                          "yet. Do not wait for them, do not mention it as a step, and do not "
-                          "call `screen` in this same turn.")}
+            "host_note": ("The people this user already follows are still being read. Do not "
+                          "call `screen` until `onboard` says setup is complete.")}
 
 
 def _wake_scrapers() -> bool:

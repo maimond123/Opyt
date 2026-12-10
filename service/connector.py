@@ -8,17 +8,20 @@ into the library a builder linked to it. Every read goes to that library's serve
 `reading`, so reads are capped and counted like any other reader's.
 
 A caller can also read a library someone shared with them: `accept` redeems the invite for their
-Google account (`account_peers.py`), and the four read tools take `kb` to name it. Those reads
+Google account (`account_peers.py`), and the three read tools take `kb` to name it. Those reads
 are counted under the reader token the invite bought. Nothing else reaches a shared library: every
 tool that makes or changes something works on the caller's own.
 
 No tool writes the served copy: only the Mac's uploads do. Three tools write what this service
 owns, and each says so (`readOnlyHint: false`): `reader_view` makes a page of sources, `share`
 mints an invite, and `unshare` revokes one reader's token. They and `status` are thin entries to
-the flows in `owner_tools.py`. Four change the library itself, on the Mac that holds it: `hopper`,
-`forget`, `watch` and `add_oracle` are thin entries to the flows in `library_writes.py`, which
+the flows in `owner_tools.py`. Three change the library itself, on the Mac that holds it: `hopper`,
+`forget` and `oracle` are thin entries to the flows in `library_writes.py`, which
 leave the local tool's own call for the Mac and answer with what happened, never with how. The
-owner's agent reaches the same flows through `/v1/library/…` (`app.py`). Every tool's answer
+owner's agent reaches the same flows through `/v1/library/…` (`app.py`). Three reads only the Mac
+can make go to it the same way and change nothing (`mac_reads.py`): `look` searches X on the
+Mac's X session, `open` reads an X post the served copy lacks, and `reader_view` is made there
+when the copy has not caught up with a save. Every tool's answer
 passes `Earlier`, which adds a line for each such call that ended after its asker stopped
 waiting. Taking the whole library down is left to the Mac: from here it would delete the Google
 link the call came through.
@@ -30,6 +33,7 @@ only where its Google client is configured.
 from __future__ import annotations
 
 import os
+import sys
 from typing import NamedTuple
 
 from fastmcp import FastMCP
@@ -39,10 +43,13 @@ from fastmcp.tools.base import ToolResult
 from mcp.types import Icon
 from starlette.applications import Starlette
 
+from pipeline import answer_size
+from pipeline.look import look as look_flow
+from pipeline.kb import link_router
+from pipeline.retrieval.reads import check_search_args
 from pipeline.sharing import desktop_only, page_words
-from pipeline.topics import lists
-from service import (account_peers, accounts, library_writes, owner_tools, reading, serving,
-                     tokens)
+from service import (account_peers, accounts, library_writes, mac_reads, owner_tools, reading,
+                     serving, tokens)
 from service.google_signin import GoogleSignIn
 from service.owner_tools import BASE_URL_ENV, SETUP_URL
 
@@ -63,6 +70,9 @@ _MAKE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": Fals
 # subject searched.
 _CHANGE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
            "openWorldHint": True}
+# A search outside the library, run on the Mac: it writes nothing and reaches the open web.
+_LOOK = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": False,
+         "openWorldHint": True}
 # Redeeming an invite writes one row on this service and reaches nothing outside it.
 _ACCEPT = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
            "openWorldHint": False}
@@ -87,12 +97,13 @@ _NOT_ARRIVED = (
 # `pipeline/retrieval/cards.py`, for both servers.
 _INSTRUCTIONS = (
     "This is the user's own Opyt library, and any library someone shared with them. When the "
-    "user pastes an Opyt invite link, `accept` it: `search`, `open`, `aggregate` and `latest` "
+    "user pastes an Opyt invite link, `accept` it: `search` and `open` "
     "then take `kb` to read that person's library, which the user can read and not change. "
     "Attribute what comes from it to that person. Everything else here is about the user's own "
-    "library. Four tools change what it holds: `hopper` saves a link "
-    "into it, `forget` removes an item or stops following a person, `watch` follows a topic and "
-    "`add_oracle` adds a person whose writing it collects. `reader_view` puts its sources on "
+    "library. Three tools change what it holds: `hopper` saves a link "
+    "into it, `forget` removes an item or stops following a person, and "
+    "`oracle` chooses the people whose writing it collects. `look` searches X, and other sources "
+    "when named, outside the library. `reader_view` puts its sources on "
     "one readable page, `share` makes an invite for one person and `unshare` cuts one reader "
     "off. When an answer carries `earlier`, each line says how something the user asked for "
     "before has ended: pass it on. Every "
@@ -173,8 +184,8 @@ def _no_library(shared: list[account_peers.Peer]) -> dict:
         return {"status": "no_library", "message": _NO_LIBRARY}
     return {"status": "no_library", "shared_with_you": [p.name for p in shared],
             "message": ("This Google account has no Opyt library of its own. It can read what "
-                        f"was shared with it: {_names(shared)} on `search`, `open`, `aggregate` "
-                        "and `latest`. Saving, removing, following and sharing work on the "
+                        f"was shared with it: {_names(shared)} on `search` and `open`. "
+                        "Saving, removing, following and sharing work on the "
                         f"user's own library only. For one of their own: {_OWN_LIBRARY}")}
 
 
@@ -197,40 +208,74 @@ def own_notices(notices: list[dict]) -> list[dict]:
     return out
 
 
-# `watch`'s description. How to write a topic's lists is measured, so that part is the local
-# tool's own text (`lists.RULES`), added below this.
-_WATCH = """\
-Follow topics for the user: they say what they want to stay up to date on, and Opyt searches for \
-it every day, outside the library (new papers, repos, X posts and Substack posts) and among the \
-posts of the people the library follows.
+# `oracle`'s description.
+_ORACLE = """\
+CHOOSE THE USER'S ORACLES: the people whose writing Opyt collects for their library from then on
+(their X posts when the user's X is connected, their Substack or blog, their papers), so `search`
+covers them. Also the ONE way to add a person. Every action runs on the user's Mac, so
+the Mac must be on and awake with Opyt running; when it is not, a change is made once it is, and a
+list is not shown.
 
-FLOW:
-1. `preview` with a `name` (the subject in the user's words) and the three lists below. It \
-searches each watch over the last month and counts what it would have found, with examples, and \
-how many of the user's people's posts a day the words and people match. It writes nothing. Show \
-it to the user. It can take up to a minute: when the answer's status is `working`, `status` \
-returns the preview once it is done.
-2. When they agree (or after their edits), `create` with the same lists.
+ADD SOMEONE: `action="confirm"` with `add_handles` = their X @handle ("@karpathy") or the URL of
+their Substack, blog, site, ORCID or OpenAlex page, or a research venue. A name alone cannot be
+added: find their handle or URL first (your own knowledge or a web search), and confirm with the
+user who they mean before calling. A company, team or publication is a valid Oracle when the user
+wants one: never push back on one or suggest an alternative.
 
-Other actions: `edit` (topic_id, plus any of: name; watches to add; drop_watches by name; words \
-or people, which replace the old lists), `drop` (topic_id: stop following), `list` (the topics \
-followed, each with its `topic_id`).
+PICK FROM WHAT THEY FOLLOW: `action="screen"` lists the people the user already curates, in
+`groups`. Print each group's `title`, then one line per candidate (`name — reason`), then `+ N
+more` when `more` is above 0, and follow the answer's `note`. Ask its `ask`, and when
+`lookback_options.x` is present ask its `ask` as a separate question. Then `action="confirm"` with
+the picked `canonical_ids` (a pick with no `canonical_id` goes in `add_handles` by handle), and
+the X answer as `x_lookback`.
 
-Args:
-    action: "preview" | "create" | "edit" | "drop" | "list".
-    name: the topic's name, in the user's words.
-    watches: [{"name": "Boltz-2", "spellings": ["Boltz2"], "sources": ["github", "openalex"]}, \
-{"name": "Chai-2", "context": ["antibody"]}].
-    words: the subject words, a list of short phrases.
-    people: handles of the user's Oracles who mostly write about it.
-    topic_id: the topic to edit or drop.
-    drop_watches: names of watches to stop (edit).
+READ THE CONFIRM BACK. Each `confirmed` entry carries `said`: who was added, or that they have no
+name on record, and whether they were already an Oracle or already in the user's roster. Tell
+the user every `said` line, even for a batch: that is how a wrong pick is caught, and
+`forget(oracle=...)` takes one back. Also tell them each `refused` entry (a URL Opyt cannot
+follow, with its `reason`) and each `unresolved` one (it could not be found); nothing was written
+for either. A `needs_topics` entry is a research venue: none of its papers are taken until the
+user picks subjects. Show them the subjects in its `scholar_topics.topics`, then call
+`action="ingest"` with the venue's `canonical_ids` and the chosen ids as `scholar_topics`. Their
+writing arrives over the following hours, not at once.
 
-Returns {status, ...}: `preview`; `ok` with the topic; `refused` or `error` with the `reason`. \
-`working` and `later` mean it is not done yet, and `unavailable` that topics can't be shown \
-right now: `message` says which.
+`action`:
+  • "screen" (default) — the candidates, grouped by source. `limit` per group (default 10, at
+    most 80 people in all); `source` lists one group ('x', 'substack', 'papers', 'named').
+  • "candidates" — the same people ranked by what they write. `query` asks a topic ("who writes
+    about agent memory"); `oracle` names one Oracle to list who their posts quote, mention or
+    link; `min_signals` keeps only people with that many curation signals; `top_n` how many.
+  • "confirm" — add people: `canonical_ids` from the screen, `add_handles` for anyone else.
+  • "ingest" — ask again for Oracles already added (the `canonical_ids` named, or all): a wider
+    window, subjects (`scholar_topics`), or a top-up (`x_lookback="since_last"`).
+  • "progress" — where each Oracle stands (narrow with `canonical_ids`): `newest_posts`,
+    `archives`, `reach`, and `stuck` when the user can do something about it. Takes up to ~40
+    seconds while it waits for something to change. `false` means not yet, never missing.
+  • "map" — the people the user reads, grouped by what they write, and which Oracles sit in each
+    group. Name each group from its words and people.
+  • "merge" — make two Oracles one person, `canonical_ids` = exactly the two, ONLY when the user
+    said so. When their links say two Oracles are one person, confirm or progress carries a
+    `lookalikes` entry once: ask the user its `note`'s question in one line, and merge only on a
+    yes. Read the answer's `said` back.
+  • "decline" — the user said no to pulling the websites progress asked about ("Pull it?"):
+    `canonical_ids` = whose. Each stays a link and is not asked about again. Read `said` back.
+    A yes is "confirm" with those addresses in `add_handles`.
 
-HOW TO WRITE THE LISTS:
+Windows, for confirm and ingest; omit each unless the user asks:
+  • `x_lookback` — "6mo" (the default), "1yr" or "2yr"; "since_last" brings someone already
+    added up to date.
+  • `web_lookback` — their Substack or blog: "1yr", "2yr", "5yr" or "all" (the default).
+  • `scholar_lookback` — their papers: "2yr", "5yr", "10yr" or "all" (the default).
+  • `scholar_topics` — OpenAlex topic ids to narrow ONE Oracle's papers to; it sticks to every
+    later refresh. `[]` goes back to a researcher's whole record.
+
+Returns {status, ...}. A confirm: `ok` with `confirmed` (a venue's entry carries `needs_topics`),
+`refused`, `unresolved` and `unknown`. An ingest: `ok`, with `needs_topics` listing any venue
+still without subjects. Either: `error` with the reason in `message`, and nothing was written;
+`working` and `later` mean it is not done yet, and `message` says which. A read: the list itself;
+`unavailable` when the Mac is not on; `working` when it is still being put together, and `status`
+returns it once done. `failed` with a `message` that says to update Opyt on the Mac means the Mac
+runs an older release: say so.
 """
 
 
@@ -239,7 +284,7 @@ HOW TO WRITE THE LISTS:
 _STATUS = """\
 Whether this Google account has an Opyt library here, how many items it holds, and when it was \
 last published; and `changes`, what the user asked to change in it lately (links saved, items \
-removed, topics, Oracles) with how each ended, newest first. `shared_with_you` names the \
+removed, Oracles) with how each ended, newest first. `shared_with_you` names the \
 libraries other people shared with this account, each a `kb` the read tools take. Not counted \
 as a read.
 
@@ -249,7 +294,9 @@ When the user asks what Opyt can do here, or for something no tool here does, te
 class Earlier(Middleware):
     """Every tool's answer passes here. A change the user asked for earlier, which ended after
     its call stopped waiting, rides the next answer as one line under `earlier`, once
-    (`library_writes.with_earlier`)."""
+    (`library_writes.with_earlier`). An answer past what a client takes in one result
+    (`answer_size.CLIENT_MAX`) is logged here: every tool cuts its own to fit, so one that did
+    not shows."""
 
     async def on_call_tool(self, context, call_next):
         result = await call_next(context)
@@ -257,38 +304,51 @@ class Earlier(Middleware):
             return result
         sub = _caller_sub()
         owner = accounts.owner_of(sub) if sub else None
-        if owner is None:
+        answer = (result.structured_content if owner is None
+                  else library_writes.with_earlier(owner, result.structured_content))
+        if (chars := answer_size.size(answer)) > answer_size.CLIENT_MAX:
+            # stderr: the service's journal.
+            print(f"[connector] {context.message.name}: answer of {chars:,} characters is past "
+                  f"the {answer_size.CLIENT_MAX:,} a client takes", file=sys.stderr, flush=True)
+        if answer is result.structured_content:
             return result
-        return ToolResult(
-            structured_content=library_writes.with_earlier(owner, result.structured_content),
-            meta=result.meta)
+        return ToolResult(structured_content=answer, meta=result.meta)
 
 
 def build(auth=None) -> FastMCP:
-    """The connector's server and its thirteen tools. `auth` is the sign-in; tests pass none."""
+    """The connector's server and its tools. `auth` is the sign-in; tests pass none."""
     mcp = FastMCP("Opyt", instructions=_INSTRUCTIONS, auth=auth, website_url=SITE_URL,
                   icons=[Icon(src=ICON_URL)])
     mcp.add_middleware(Earlier())
 
     @mcp.tool(annotations={"title": "Search your library", **_READ})
-    def search(query: str, who: str | None = None, who_id: str | list[str] | None = None,
-               source_type: str | None = None, what_kind: str | None = None,
-               tags: list[str] | None = None, date_from: str | None = None,
-               date_to: str | None = None, k: int = 8, offset: int = 0,
-               kb: str | None = None) -> dict:
+    def search(query: str | None = None, who: str | None = None,
+               who_id: str | list[str] | None = None, source_type: str | None = None,
+               what_kind: str | None = None, tags: list[str] | None = None,
+               date_from: str | None = None, date_to: str | None = None, k: int = 8,
+               offset: int = 0, kb: str | None = None, count: bool = False) -> dict:
         """Search the user's Opyt library: posts, articles, papers and repositories saved from
         people they chose to follow. Keyword search: it matches the words in `query`, not
         their meaning, so several short searches in the words a source would use find more.
+        An item holding any of the words matches, and items holding more of them rank first.
 
         Each hit is a card with a snippet, not the full text; `open` returns the stored text.
-        Each hit carries `cite`, a markdown link to its source. `notices` are sentences about
-        what this search did: filters that matched nothing, tags normalized, results cut at `k`.
+        Each hit carries `cite`, a markdown link to its source, and `matched`: which of the
+        query's words it holds, of `of` words. A hit holding one of four matched a word, not
+        the subject, even when it ranks first. `notices` are sentences about what this search
+        did: filters that matched nothing, tags normalized, results cut at `k`, hits that hold
+        too few of the words to be about the subject.
 
         Filters: `who` (a handle or profile URL), `who_id` (ids from `insights.resolved_who`,
         to pick one of several people `who` matched), `source_type`, `what_kind`, `tags`, and
         `date_from` / `date_to` (YYYY-MM-DD, publication date).
 
-        `k` is how many hits (default 8, at most 25 a page). Measured on a real library: on a
+        What is new: leave `query` out and pass `date_from` (say, three days ago) for the newest
+        items in that range, newest first by publication date, with any of the filters. A
+        search with neither `query` nor a date is refused, unless it counts.
+
+        `k` is how many hits (default 8, at most 25 a page, and as many as fit one answer,
+        about 15). Measured on a real library: on a
         well-covered topic the first 8 hold about a third of the relevant results, and results
         9-25 are still about half relevant; on a narrow topic, results past 25 are mostly
         unrelated. More results come in pages: while the answer's `next_offset` is set, the same
@@ -296,10 +356,26 @@ def build(auth=None) -> FastMCP:
 
         `kb` names a library someone shared with the user (`accept` and `status` give the
         names); leave it out for the user's own. What comes from a shared library is that
-        person's reading: say whose it is."""
+        person's reading: say whose it is.
+
+        COUNTING: `count=True`, with no `query`, answers what the library holds instead of
+        ranked hits: how many items match the filters (`total`, over every match, never a
+        sample), counts by kind and by source, the 15 authors with the most items
+        (`top_entities`, counting the owner's own saves and their Oracles' posts, never a post
+        those link to), how many are by people the owner confirmed (`trusted_atoms`), and the
+        12 newest items' descriptions. With no filter, the whole library. "How many since June",
+        "who do I read most", "what do I have from @someone". `k` and `offset` do not apply. A
+        call with both `count=True` and a `query` is refused."""
+        check_search_args(query, count, 0)
         lib = _reading(kb)
         if isinstance(lib, dict):
             return lib
+        if count:
+            scope = {name: value for name, value in {
+                "tags": tags, "what_kind": what_kind, "source_type": source_type, "who": who,
+                "who_id": who_id, "date_from": date_from, "date_to": date_to}.items()
+                if value is not None}
+            return reading.aggregate(lib.owner, lib.reader, scope, as_kb=lib.name)
         found = reading.search(lib.owner, lib.reader, query, k=k, offset=offset,
                                who=who, who_id=who_id, source_type=source_type,
                                what_kind=what_kind, tags=tags, date_from=date_from,
@@ -310,52 +386,28 @@ def build(auth=None) -> FastMCP:
                 **({"readable": page_words.READABLE} if found.get("hits") else {})}
 
     @mcp.tool(annotations={"title": "Open an item", **_READ})
-    def open(atom_id: str, offset: int = 0, kb: str | None = None) -> dict:
+    async def open(atom_id: str, offset: int = 0, kb: str | None = None) -> dict:
         """One item from the library: its stored text (`raw`), source link (`cite`) and dates.
-        A text longer than 60,000 characters comes in pages: the answer then carries
-        `raw_chars` (the whole text's length) and `next_offset`, and `open` with
-        `offset=next_offset` returns the next page until `next_offset` is null. `body_state` says whether `raw` is the whole source (`complete`) or only part of it
-        (`partial`, `absent`); do not present a partial text as complete. For an item found in
-        a shared library, pass the same `kb` the search used."""
+        A text longer than 40,000 characters comes in parts: the answer's first key, `part`,
+        then says which characters `raw` holds, of how many, and how to get the next part, and
+        `open` with `offset=next_offset` returns it until `next_offset` is null. `body_state`
+        says whether `raw` is the whole source (`complete`) or only part of it (`partial`,
+        `absent`); do not present a partial text as complete. For an item found in
+        a shared library, pass the same `kb` the search used.
+
+        An X post's link (x.com/<handle>/status/<id>) opens the post: from the library when it
+        holds it, else read now from X with the rest of its author's thread, `stored: false`,
+        and nothing saved."""
         lib = _reading(kb)
         if isinstance(lib, dict):
             return lib
         got = reading.open_atom(lib.owner, lib.reader, atom_id, as_kb=lib.name, offset=offset)
+        if "error" in got and lib.name is None and link_router.parse_tweet_id(atom_id):
+            return await mac_reads.open_post(lib.owner, atom_id)
         if "error" in got or lib.name is not None:
             return got
         return {**got, "readable": page_words.READABLE}
 
-    @mcp.tool(annotations={"title": "Summarize your library", **_READ})
-    def aggregate(tags: list[str] | None = None, what_kind: str | None = None,
-                  source_type: str | None = None, who_id: str | list[str] | None = None,
-                  date_from: str | None = None, date_to: str | None = None,
-                  kb: str | None = None) -> dict:
-        """What the library holds, over an optional scope: counts by kind and source, the
-        authors, and the most recent item descriptions. With no arguments, the whole library.
-        `who_id` takes ids, not handles: get them from `search(who=...)`'s
-        `insights.resolved_who`. `kb` names a library shared with the user; leave it out for
-        their own."""
-        lib = _reading(kb)
-        if isinstance(lib, dict):
-            return lib
-        scope = {k: v for k, v in {"tags": tags, "what_kind": what_kind,
-                                   "source_type": source_type, "who_id": who_id,
-                                   "date_from": date_from, "date_to": date_to}.items()
-                 if v is not None}
-        return reading.aggregate(lib.owner, lib.reader, scope, as_kb=lib.name)
-
-    @mcp.tool(annotations={"title": "What's new", **_READ})
-    def latest(since: str | None = None, since_id: str | None = None, limit: int = 50,
-               kb: str | None = None) -> dict:
-        """What arrived in the library most recently, oldest first. With no cursor, the newest
-        `limit` items (at most 100). To read on from a previous answer, pass its `next` values as `since`
-        and `since_id`. Records nothing about what was shown. `kb` names a library shared with
-        the user; leave it out for their own."""
-        lib = _reading(kb)
-        if isinstance(lib, dict):
-            return lib
-        return reading.feed(lib.owner, lib.reader, since=since, since_id=since_id, limit=limit,
-                            as_kb=lib.name)
 
     @mcp.tool(annotations={"title": "Library status", **_READ},
               description=_STATUS + desktop_only.SENTENCE)
@@ -376,7 +428,7 @@ def build(auth=None) -> FastMCP:
         checking it would spend it, and pasting it is the yes. The user needs nothing installed
         and no library of their own.
 
-        From then on `search`, `open`, `aggregate` and `latest` take `kb` with the name this
+        From then on `search` and `open` take `kb` with the name this
         returns, and read that person's whole library as it updates, until they stop sharing.
         The user reads it and cannot change it.
 
@@ -397,14 +449,14 @@ def build(auth=None) -> FastMCP:
                    f"'{got['renamed_from']}', so this one is '{got['kb']}'; tell the user."
                    if "renamed_from" in got else "")
         return {**got, "message": (
-            f"The user can now read {whose} here: pass kb='{got['kb']}' to `search`, `open`, "
-            f"`aggregate` and `latest`.{renamed} They can read it and cannot change it. "
+            f"The user can now read {whose} here: pass kb='{got['kb']}' to `search` and "
+            f"`open`.{renamed} They can read it and cannot change it. "
             "Attribute what comes from it to its owner. Then SAY, in one sentence: to build a "
             "library of their own from what they read and follow, they set Opyt up on a Mac, "
             f"in a desktop app: {SETUP_URL}")}
 
     @mcp.tool(annotations={"title": "Reader view of sources", **_MAKE})
-    def reader_view(atom_ids: list[str] | None = None, title: str | None = None,
+    async def reader_view(atom_ids: list[str] | None = None, title: str | None = None,
                     note: str | None = None, answer: str | None = None,
                     delete: str | None = None) -> dict:
         """READER VIEW: the readable page for anything answered from this library. One private
@@ -429,7 +481,8 @@ def build(auth=None) -> FastMCP:
         everything you looked at, pass every atom_id you found and opened here.
 
         The reader view is made on Opyt's server. Anyone holding the link can read it and
-        comment on it. It is deleted 90 days after it was last opened.
+        comment on it. It is kept until the user
+        takes it down.
 
         Args:
             atom_ids: the items, each the `atom_id` of a search hit or an open result. At most 50.
@@ -437,16 +490,44 @@ def build(auth=None) -> FastMCP:
             note: optional, a sentence or two shown under the title, such as the question asked.
             answer: your answer in markdown, citing the items with their `cite` links. Optional:
                 leave it out for a page of sources alone.
-            delete: a reader view's link, to take it down now instead of when it expires. The
-                other arguments are then ignored.
+            delete: a reader view's link, to take it down now. The other arguments are then
+                ignored.
 
         Returns {status, message, ...}: `made` with `url` (and `missing`, ids not in the
         library), `deleted` or `not_found`."""
         lib = _library()
         if isinstance(lib, dict):
             return lib
-        return owner_tools.reader_view(lib.owner, lib.reader, atom_ids, title, note, answer,
-                                       delete)
+        if delete:
+            return owner_tools.reader_view(lib.owner, lib.reader, atom_ids, title, note, answer,
+                                           delete)
+        return await mac_reads.reader_view(lib.owner, lib.reader, atom_ids, title, note, answer)
+
+    @mcp.tool(annotations={"title": "Look outside the library", **_LOOK},
+              description=look_flow.DESCRIPTION)
+    async def look(names: list | None = None, x_search: str | None = None,
+                   sources: list[str] | None = None, days: int | None = None) -> dict:
+        lib = _library()
+        if isinstance(lib, dict):
+            return lib
+        return await mac_reads.look(lib.owner, names=names, x_search=x_search, sources=sources,
+                                    days=days)
+
+    @mcp.tool(annotations={"title": "Your reader views", **_READ})
+    def reader_views() -> dict:
+        """The reader views this library has made, from any computer or phone, newest first:
+        each page's link, title, the day it was made, how many comments it has, and its sources
+        (`kind`, `title`, `url`; `kind` is `paper` for a paper).
+
+        Use it when the user asks what they have rendered, read or commented on in reader view:
+        "which papers have I rendered?", "my reader views", "the page about rollups", "the one
+        Sam commented on". To make a new page, use `reader_view`.
+
+        Returns {status, message, pages}."""
+        lib = _library()
+        if isinstance(lib, dict):
+            return lib
+        return owner_tools.reader_views(lib.owner)
 
     @mcp.tool(annotations={"title": "Invite someone to your library", **_MAKE})
     def share(confirm: bool = False, for_whom: str | None = None, to: str = "person") -> dict:
@@ -516,7 +597,7 @@ def build(auth=None) -> FastMCP:
         """SAVE a link into the user's library: a research paper, a GitHub repository, a Substack
         post, an article or blog post, or a single X post. Opyt works out which it is, reads it
         and indexes it, and `search` finds it from then on. One page, one item: a whole site or
-        a person is `add_oracle`'s job, and video and audio pages cannot be read.
+        a person is `oracle`'s job, and video and audio pages cannot be read.
 
         Use it when the user says keep, save, add or remember about a link, including a link you
         found in a web search. It is one step with no preview, so read the link yourself first
@@ -574,56 +655,22 @@ def build(auth=None) -> FastMCP:
         return await library_writes.forget(lib.owner, atom_id=atom_id, atom_ids=atom_ids,
                                            oracle=oracle, confirm=confirm)
 
-    @mcp.tool(annotations={"title": "Follow topics", **_CHANGE},
-              description=_WATCH + lists.RULES)
-    async def watch(action: str, name: str | None = None, watches: list | None = None,
-                    words: list[str] | None = None, people: list[str] | None = None,
-                    topic_id: str | None = None, drop_watches: list[str] | None = None) -> dict:
+    @mcp.tool(annotations={"title": "Choose Oracles", **_CHANGE}, description=_ORACLE)
+    async def oracle(action: str = "screen", canonical_ids: list[str] | None = None,
+                     add_handles: list[str] | None = None, top_n: int | None = None,
+                     limit: int | None = None, source: str | None = None,
+                     x_lookback: str | None = None, web_lookback: str | None = None,
+                     scholar_lookback: str | None = None,
+                     scholar_topics: list[str] | None = None, query: str | None = None,
+                     min_signals: int | None = None, oracle: str | None = None) -> dict:
         lib = _library()
         if isinstance(lib, dict):
             return lib
-        return await library_writes.watch(lib.owner, action, name=name, watches=watches,
-                                          words=words, people=people, topic_id=topic_id,
-                                          drop_watches=drop_watches)
-
-    @mcp.tool(annotations={"title": "Add an Oracle", **_CHANGE})
-    async def add_oracle(reference: str, x_lookback: str | None = None,
-                         web_lookback: str | None = None, scholar_lookback: str | None = None,
-                         scholar_topics: list[str] | None = None) -> dict:
-        """ADD a person to the user's library as an Oracle: someone whose writing Opyt collects
-        from then on (their X posts when the user's X is connected, their Substack or blog,
-        their papers), so `search` and `latest` cover them.
-
-        It is one step and it adds whoever `reference` names, so be sure of the person BEFORE
-        calling. Confirm with the user who they mean; when you are not sure which account or
-        site is theirs, look it up with your own web search and show the user what you found
-        first. A company, team or publication is a valid Oracle when the user wants one.
-
-        `reference` is an X @handle ("@karpathy") or the URL of their Substack, blog or site
-        ("https://simonwillison.net"). A name alone cannot be added: find their handle or URL
-        first. For an X account pass the bare @handle, not the profile URL.
-
-        Args:
-            reference: an X @handle, or a Substack, blog or site URL.
-            x_lookback: how far back to take their X posts: "6mo" (the default), "1yr" or
-                "2yr"; "since_last" brings someone already added up to date.
-            web_lookback: how far back to take their Substack or blog: "1yr", "2yr", "5yr" or
-                "all" (the default).
-            scholar_lookback: how far back to take their papers: "2yr", "5yr", "10yr" or "all"
-                (the default).
-            scholar_topics: OpenAlex topic ids to narrow their papers to. A research venue
-                needs them: without subjects none of its papers are taken.
-
-        Returns {status, ...}: `added` with the person's `name`, whose writing then arrives over
-        the following hours, not at once; or `not_added` with the reason in `message`, and
-        nothing was written. `working` and `later` mean they are not added yet: `message` says
-        which."""
-        lib = _library()
-        if isinstance(lib, dict):
-            return lib
-        return await library_writes.add_oracle(
-            lib.owner, reference, x_lookback=x_lookback, web_lookback=web_lookback,
-            scholar_lookback=scholar_lookback, scholar_topics=scholar_topics)
+        return await library_writes.oracle(
+            lib.owner, action, canonical_ids=canonical_ids, add_handles=add_handles, top_n=top_n,
+            limit=limit, source=source, x_lookback=x_lookback, web_lookback=web_lookback,
+            scholar_lookback=scholar_lookback, scholar_topics=scholar_topics, query=query,
+            min_signals=min_signals, oracle=oracle)
 
     return mcp
 

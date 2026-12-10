@@ -17,7 +17,7 @@
 
 ---
 
-**A knowledge base that grows from your attention across the platforms you already use, served to your AI client over MCP.**
+**Connect X, Substack, GitHub, blogs and arXiv/OpenAlex. Opyt reads your bookmarks, follows and subscriptions, pulls everything those people have published, and keeps pulling as they post, all searchable from your AI client.**
 
 Every bookmark, follow and subscription was you deciding whose thinking is worth your time. Opyt pulls the full public archive of those people from X, Substack, GitHub, their own blogs and arXiv, and turns it into one SQLite file your assistant can search, read and count over. There is no new app and no chat UI. Your client calls the tools; your client's model does the reasoning, on the subscription you already pay for.
 
@@ -29,16 +29,16 @@ Every bookmark, follow and subscription was you deciding whose thinking is worth
 
 ## Why Opyt
 
-I kept bookmarking posts on X, subscribing to Substacks, and saving papers I meant to read. Most of them stayed unread. I wanted that material where I actually work and learn, so Opyt turns the sources you already follow and trust into a knowledge base, keeps adding to it as they publish, and answers from it in the client you already use.
+I kept bookmarking posts on X, subscribing to Substacks, and saving papers I meant to read. Most of them stayed unread. I wanted that material where I actually work and learn, so Opyt turns the sources you already follow and trust into a library, keeps adding to it as they publish, and answers from it in the client you already use.
 
 - **Nobody you did not choose.** Candidates are ranked off your own follows, Lists, subscriptions, bookmarks and likes. There is no recommendation model and no trending list. Zero hits is an answer: nobody you trust has touched the claim.
 - **Your backlog is searchable on the first run.** Everything you saved before today comes in during setup. You are not starting from an empty store.
-- **It grows on the days you never open it.** Name a topic and Opyt follows it: the specific things you watch are searched every day on arXiv, GitHub and OpenAlex, and your own people's posts on it are picked out as they arrive. Your assistant checks what came in before it shows you anything. Catching up becomes one question, answered from people you trust plus what arrived while you were away.
+- **It grows on the days you never open it.** The people you track keep publishing, and Opyt keeps pulling what they post. To follow a topic, schedule your assistant to run `look` on it and save what is worth keeping with `hopper`. Catching up becomes one question: `search` with a date range and no query returns the newest items.
 - **Full archives, not the three posts you bookmarked.** Confirm one person and Opyt finds their other platforms, verifies them, and pulls years of posts, repos and essays in full text.
 - **Check before you build.** Search repos, papers and posts together: find out whether someone already built your idea, and what the people you follow learned trying it.
-- **Share with a friend.** Grant each other access to your knowledge bases, search both with one question, see whose collection each result came from, and revoke whenever you want.
+- **Share with a friend.** Grant each other access to your libraries, search both with one question, see whose collection each result came from, and revoke whenever you want.
 - **Free of new subscriptions.** Reading and reasoning run on the AI client you already pay for, and Opyt calls no model at all: search matches your words.
-- **One local SQLite file.** Your whole knowledge base lives in `~/.opyt/opyt.db`. No new app to open, no vault of markdown, no dashboard, no account. One background process, `opyt-worker`, runs the ingest jobs on a schedule; it opens no port and keeps only its own small job queue beside the store.
+- **One local SQLite file.** Your whole library lives in `~/.opyt/opyt.db`. No new app to open, no vault of markdown, no dashboard, no account. One background process, `opyt-worker`, runs the ingest jobs on a schedule; it opens no port and keeps only its own small job queue beside the store.
 - **Any MCP client.** Claude Code, Claude Desktop, Cursor, Windsurf, Codex, or anything else that speaks MCP over stdio.
 - **MIT licensed.** [Read the source](https://github.com/maimond123/Opyt).
 
@@ -130,7 +130,7 @@ Paste this into the client you want Opyt in:
 
 ### 2. Say `onboard`
 
-Restart your client. Opyt appears as thirteen tools. Then:
+Restart your client. Opyt appears as twelve tools. Then:
 
 ```
 you › onboard
@@ -168,29 +168,26 @@ Confirm the ones you want and Opyt pulls each person's whole archive: their X po
 
 ## The tools
 
-Fifteen tools. Every argument, its type and default, what each call returns and what it costs are in the [full reference](https://useopyt.com/docs.html). The docstring on each tool in `mcp_server/` is the authoritative version of the same thing.
+Twelve tools. Every argument, its type and default, what each call returns and what it costs are in the [full reference](https://useopyt.com/docs.html). The docstring on each tool in `mcp_server/` is the authoritative version of the same thing.
 
 | Tool | Effect | What it does |
 |---|---|---|
 | [`onboard`](#2-say-onboard) | writes · re-entrant | Connects your sources and starts importing what you saved. |
-| [`oracle`](#3-say-oracle) | writes · spends | Screens the people your own signals already point at, confirms them, ingests them. |
-| `add_oracle` | two-phase · spends | Adds one person by handle or URL, finds everywhere they publish, pulls the archive. |
-| [`search`](#find-something) | read-only | Ranked retrieval over the store, filterable by tag, kind, source, author and date. |
-| [`open`](#find-something) | read-only · free | The full stored text of one atom, plus its live source URL. |
-| [`aggregate`](#count-what-you-actually-read) | read-only · free | Counts across the whole store rather than a sample: by source, kind and author, over any date range. |
-| [`latest`](#catch-up-on-what-arrived) | read-only · free | What is new since you last looked: per topic you follow, the finds to check and your people's posts, then everything else, with why each item is here. |
-| [`hopper`](#keep-something) | two-phase · spends | Takes a paper, repo, Substack post, article or X post link, works out which it is, and saves it as an atom. |
-| [`watch`](#follow-a-topic) | writes · free | Follows a topic: names to watch on arXiv, GitHub and OpenAlex, plus the words and people that pick out your own people's posts on it. |
-| `look` | read-only · free | Searches X, Substack, arXiv, OpenAlex and GitHub now for a few named things, and saves nothing. |
-| [`share`](#share-a-knowledge-base) | two-phase · publishes | Shows you what is in your store, then hands you a link that lets someone search it. |
-| [`accept`](#share-a-knowledge-base) | single-phase · writes | Registers a knowledge base somebody shared with you, from the link they sent. |
-| [`unshare`](#share-a-knowledge-base) | two-phase · deletes | Cuts off one reader, or every reader plus the served copy. |
-| `reader_view` | publishes · expires | Opens the sources behind an answer in reader view: one private page with each in full, that you can read or pass on. It is deleted 90 days after it was last opened. |
-| `forget` | two-phase · removes | Removes one atom and its references, or ends one Oracle subscription, keeping their atoms unless `delete_atoms` asks to delete what their own sources brought in. |
+| [`oracle`](#3-say-oracle) | writes | Screens the people your own signals already point at, adds people by handle or URL, and records what each is owed for the background worker to pull. Also ranks people by what they write, maps who you read by subject, and reports where each person stands. |
+| [`search`](#find-something) | read-only | Ranked retrieval over the store, filterable by tag, kind, source, author and date. With a date range and no query, the newest items in it. With `count=True` and no query it [counts](#count-what-you-actually-read) over the whole store instead: by source, kind and author, over any date range. |
+| [`open`](#find-something) | read-only · free | The full stored text of one atom, plus its live source URL. A paper is read in full from its open PDF, and an X post link the library lacks is read now from X; neither is saved. |
+| [`hopper`](#keep-something) | two-phase · ingests | Takes a paper, repo, Substack post, article or X post link, works out which it is, and saves it as an atom. |
+| `look` | read-only · free | Searches X now, or Substack, arXiv, OpenAlex and GitHub when named, for one to three named things or a line of X search syntax, and saves nothing. |
+| [`share`](#share-a-library) | two-phase · publishes | Shows you what is in your store, then hands you a link that lets someone search it, a link for an agent you run, or connects your own claude.ai and ChatGPT through Google. |
+| [`accept`](#share-a-library) | single-phase · writes | Registers a library somebody shared with you, from the link they sent. |
+| [`unshare`](#share-a-library) | two-phase · deletes | Cuts off one reader, disconnects your own claude.ai and ChatGPT, or cuts off every reader and deletes the served copy. |
+| `reader_view` | publishes | Opens the sources behind an answer in reader view: one private page with each in full, that you can read on any device, comment on or pass on. It is kept until you take it down, and your Mac keeps a copy. |
+| `reader_views` | read-only | Lists every reader view you have made, from your Mac or your phone, with its sources and how many comments it has. |
+| `forget` | two-phase · removes | Removes atoms and their references, ends one Oracle subscription, or drops one of an Oracle's other sources, keeping their atoms unless `delete_atoms` asks to delete what their own sources brought in. |
 
-The server owns only the last segment of each name. A client that namespaces adds its own prefix, so `search` reaches Claude Code as `mcp__Opyt__search`. All fifteen return a JSON object.
+The server owns only the last segment of each name. A client that namespaces adds its own prefix, so `search` reaches Claude Code as `mcp__Opyt__search`. Every tool returns a JSON object.
 
-`search`, `open` and `aggregate` are the LLM-free retrieval core: they return data and your host model does the reasoning. They are also the only three that take `kb=`, which reads [a knowledge base someone shared with you](#share-a-knowledge-base).
+`search` and `open` are the LLM-free retrieval core: they return data and your host model does the reasoning. They are also the only two that take `kb=`, which reads [a library someone shared with you](#share-a-library).
 
 ---
 
@@ -216,27 +213,16 @@ claude › Three of your own sources speak to this. The closest is a post
 ### Follow a topic
 
 ```
-you › Keep me up to date on AI drug discovery.
+you › Every morning, look for anything new on Boltz-2 and rentosertib,
+      and save what is worth keeping.
 
-⚙ watch(action="preview", name="AI drug discovery",
-        watches=[{"name": "Boltz-2", "spellings": ["Boltz2"]}, "rentosertib",
-                 "Virtual Cell Challenge"],
-        words=["drug discovery", "clinical trial", "wet lab", …],
-        people=["@slavov_n", "@FredaDuan"])
+⚙ look(names=["Boltz-2", "rentosertib"], days=1)
 
-   last month, it would have found:
-   Boltz-2                  7 papers · 23 repos
-   rentosertib              2 papers
-   Virtual Cell Challenge   20 repos
-   your people's posts      about 4 a day
-
-claude › Three things to watch, and two of your people who mostly write
-         about this. Boltz-2 is busy, mostly small wrapper repos, so I'll
-         only bring you the ones that matter. Follow it, and check it for
-         you every morning?
+claude › Two results name the thing and say something new. I saved them
+         with hopper and skipped the rest.
 ```
 
-A topic watches names, not categories. Each name is searched every day on arXiv, GitHub and OpenAlex, and a find counts only when the name is in its title or abstract: measured on 403 labelled results, that cut off-topic finds from 44% to 13%. The words and people pick out your own people's posts on the subject, which arrive anyway.
+Opyt follows no topic itself. Your client owns the schedule, such as a scheduled Claude session that runs `look` and saves what is worth keeping with `hopper`. A client that cannot schedule (Cursor, Windsurf, a Claude Desktop chat) cannot follow a topic; every other tool works there as usual.
 
 ### Catch up on what arrived
 
@@ -244,11 +230,7 @@ A topic watches names, not categories. Each name is searched every day on arXiv,
 Friday · you ran nothing since Tuesday
 you  › Anything new?
 
-⚙ latest()
-
-   AI drug discovery    14 finds to check · 6 posts
-   grid costs            5 finds to check · 2 posts
-   outside your topics  18 posts
+⚙ search(date_from="2026-12-02")
 
 codex › Two things worth your time on grid costs: a paper on who pays for
         data-center load in retail rates, and a regional study of
@@ -256,14 +238,14 @@ codex › Two things worth your time on grid costs: a paper on who pays for
         discovery, the rentosertib Phase 2a write-up is out.
 ```
 
-New finds wait on your machine, outside your library, until your assistant checks them: it shows the ones worth your time, keeps those, and drops the rest without a word. A search of your own store mentions what is new once per conversation, and the list itself never enters context uninvited.
+With no query and a date bound, `search` returns the newest items in that range, newest first by publication date, under the usual filters (`who`, `source_type`, `entry_mode`). Opyt does not remember when you last looked: your assistant picks the window.
 
 ### Count what you actually read
 
 ```
 you › What have I been reading most since March?
 
-⚙ aggregate(date_from="2026-03")
+⚙ search(count=True, date_from="2026-03")
 
 cursor › Tariffs and inflation is your biggest topic since March,
          with grid and data centers close behind:
@@ -302,7 +284,7 @@ One sentence. No folders, no tags, no deciding where it belongs.
 | **Substack** | subscriptions · saved posts, full text | your browser session |
 | **GitHub** | a tracked person's repos and READMEs | public |
 | **Blogs** | a tracked person's whole archive, found by feed or sitemap | public |
-| **arXiv · GitHub · OpenAlex** | new papers and repos naming what your topics watch, kept once your assistant checks them | public |
+| **arXiv · GitHub · OpenAlex** | what `look` finds, kept once your assistant saves it with `hopper`; tracked OpenAlex authors | public |
 | **A link you hand it** | a paper, repo, Substack post, article or X post, saved in full | you |
 | **LinkedIn** | posts and articles from the people you track | *coming soon* |
 | **Aggregators** | Hacker News · Hugging Face · npm · crates.io · Stack Overflow · Product Hunt · Homebrew | *coming soon* |
@@ -316,13 +298,13 @@ X and Substack are read through a browser window Opyt opens on this machine, whi
 
 Content enters the store as **atoms**, Opyt's unit of stored content, one per post, repo or paper. Two independent paths put them there.
 
-**Track a person.** `add_oracle` (or `oracle` to browse candidates first) takes a handle or URL. Opyt auto-detects which of X, Substack, a personal blog and GitHub that person actually publishes to, then pulls their full archive from each. Candidate ranking is lexicographic: person-level acts such as a follow, a subscription or a List outrank content-level ones such as a bookmark or a like. A background rail keeps every tracked person's sources current without you asking again.
+**Track a person.** `oracle` does it: `screen` browses candidates from your own signals, and `confirm` with `add_handles` adds anyone by X handle or URL (Substack, blog, site, ORCID, OpenAlex author page, research venue), with no preview step. A research venue comes back asking which subjects to pull. Opyt auto-detects which of X, Substack, a personal blog and GitHub that person actually publishes to, then pulls their full archive from each. Candidate ranking is lexicographic: person-level acts such as a follow, a subscription or a List outrank content-level ones such as a bookmark or a like. A background rail keeps every tracked person's sources current without you asking again.
 
-**Follow a topic.** `watch` takes the specific things to watch, and the words and people that pick out your own people's posts on the subject. The worker searches each name on arXiv, GitHub and OpenAlex every day and keeps a find only when the name appears in it. Finds wait outside the library until your assistant checks them in `latest`; the ones it keeps are added, the rest never come back.
+**Follow a topic.** Your assistant runs `look` on a schedule your client owns and saves what is worth keeping with `hopper`. Nothing is searched or admitted in the background.
 
 Everything lands in one SQLite database at `~/.opyt/opyt.db`: atoms, their text, a full-text index over each item whole, and the entity and trust edges between tracked people. The MCP server is the only interface, and it creates its own store on first use.
 
-A resident process, `opyt-worker`, does the unattended work — refreshing tracked people's sources, searching your topics' watches, pulling new X bookmarks. `onboard` installs it on macOS, and macOS starts it at login. It runs that work in one process with a loop per rate limit, each waiting on its own limit, so a source that stalls or is throttled never holds up the others or the server itself. The worker restarts itself every six hours, so a published fix reaches the background work too, not just the tools. Nothing is collected without it: pulls and imports run only in the worker, never inside the MCP server.
+A resident process, `opyt-worker`, does the unattended work — refreshing tracked people's sources, pulling new X bookmarks. `onboard` installs it on macOS, and macOS starts it at login. It runs that work in one process with a loop per rate limit, each waiting on its own limit, so a source that stalls or is throttled never holds up the others or the server itself. The worker restarts itself every six hours, so a published fix reaches the background work too, not just the tools. Nothing is collected without it: pulls and imports run only in the worker, never inside the MCP server.
 
 ---
 
@@ -340,9 +322,9 @@ Opyt is free and MIT-licensed, and it calls no model: search matches words rathe
 
 ---
 
-## Share a knowledge base
+## Share a library
 
-`search`, `open` and `aggregate` take a `kb=` argument that reads someone else's store instead of your own.
+`search` and `open` take a `kb=` argument that reads someone else's store instead of your own.
 
 ```
 you › I need to pick an eval setup for retrieval.
@@ -359,7 +341,7 @@ claude › Two of them have. Ana read the framework and its repo in March,
 Getting there is two sentences and no terminal. On your side:
 
 ```
-you › share my knowledge base with Leo.
+you › share my library with Leo.
 
 ⚙ share()
 

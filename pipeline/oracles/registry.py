@@ -31,7 +31,7 @@ from pipeline.kb import schema
 from pipeline.kb.writes import write_tx
 from pipeline.timeparse import utc_now
 
-SUPPORTED_SOURCES: tuple[str, ...] = ("x", "substack", "blog", "github", "openalex")
+SUPPORTED_SOURCES: tuple[str, ...] = ("x", "substack", "blog", "openalex")
 
 # The columns the background scrapers (`pipeline/oracles/sources/`) keep per pair. Additive
 # only: a server and a worker on different versions share one store for hours.

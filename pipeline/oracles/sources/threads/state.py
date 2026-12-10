@@ -1,8 +1,6 @@
 """Thread progress and retries for the atom that owes the work. The walk so far is kept in
 `thread_walks`, off the atom, because search and open return an atom's payload whole. A saved
-post's conversation is owed and checked through curation's ledger (`curation/conversations.py`).
-An Oracle thread whose photos are still owed waits for them (`footprint_photos.WAITING`), so its
-tail's rewrite renders them and the thread is rewritten once for both."""
+post's conversation is owed and checked through curation's ledger (`curation/conversations.py`)."""
 
 from __future__ import annotations
 
@@ -11,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from pipeline.curation import conversations
-from pipeline.kb import footprint_photos, schema
+from pipeline.kb import schema
 from pipeline.kb.writes import write_tx
 from pipeline.timeparse import parse_ts
 from pipeline.worker.quota_loop import retries
@@ -69,8 +67,7 @@ def owed(conn, kind: str) -> list[Work]:
     if kind == "tails":
         query = ("SELECT atom_id FROM atoms WHERE source_type='x' "
                  "AND entry_mode='oracle-footprint' "
-                 "AND json_extract(payload, '$.thread_tail')=? "
-                 f"AND NOT {footprint_photos.WAITING} ORDER BY when_ts DESC")
+                 "AND json_extract(payload, '$.thread_tail')=? ORDER BY when_ts DESC")
         atom_ids = [row[0] for row in conn.execute(query, (tail_state.TAIL_OWED,))]
     else:
         atom_ids = conversations.owed_bookmarks(conn)

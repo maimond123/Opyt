@@ -10,6 +10,7 @@ import pytest
 
 from pipeline.circuit_breaker import CircuitOpenError
 from pipeline.ingestion.utils import SyncAuthError
+from pipeline.platforms.errors import Refused
 from pipeline.platforms.x.rate import XRateLimited
 from pipeline.kb import schema
 from pipeline.worker.quota_loop import source
@@ -732,3 +733,64 @@ def test_a_fetch_that_raised_after_the_lease_was_lost_charges_nothing(conn, monk
     unit = source.Unit("p1", item=source.Item(None, ("p1",), source.Retry()))
     assert loop.run_unit(conn, src, unit).result == "lease_lost"
     assert charges == []
+
+
+# ── a source's refusal: the quota's pause, never an item's charge ─────────────────
+
+class _Recording(_Ready):
+    """`_Ready`, recording every write: a refusal must write none."""
+
+    def __init__(self):
+        self.writes = []
+
+    def write(self, _conn, key, retry):
+        self.writes.append((key, retry))
+
+
+class Refusing(Heedless):
+    def __init__(self, keys, platform, exc, rows):
+        super().__init__(keys, platform=platform, exc=exc)
+        self.rows = rows
+
+    def _unit(self, key):
+        return source.Unit(key, item=source.Item(self.rows, (key,), source.Retry(), self.platform,
+                                                 kind=retries.BLIP))
+
+
+def test_a_locked_x_account_pauses_the_x_quota_with_its_reason_and_charges_no_one(conn):
+    """891070d4: the lock read as a blip on three Oracles, X was declared down, the charges were
+    given back with the lock's words, and progress said "waiting until" a time that kept moving."""
+    rows = _Recording()
+    src = Refusing(["a", "b", "c"], "x", Refused("x", "locked", None, "temporarily locked"), rows)
+    s = ql.QuotaLoop(Q, [src], executor=Serial(), meter=lambda: None, clock=Clock(),
+                     outages=retries.Outages(retries.OUTAGE_PAUSES_S, whole_quota=True),
+                     connect=schema.connect)
+    assert s.step(conn) == retries.Wait(T0 + retries.REFUSED_RECHECK_S, "paused",
+                                        "refused:x:locked")
+    assert rows.writes == [] and len(src.fetched) == 1
+    row = loop_state.read_state(Q)
+    assert (row["state"], row["cause"]) == ("paused", "refused:x:locked")
+
+
+def test_a_spent_openalex_allowance_pauses_only_openalex_until_it_resets(conn):
+    """On the web every platform is its own: OpenAlex waits for midnight, the blogs run on."""
+    rows, until = _Recording(), T0 + 5000
+    spent = Refused("openalex", "daily_limit", until, "Insufficient budget")
+    oa = Refusing(["w1", "w2"], "openalex", spent, rows)
+    log = []
+    blog = Fake("blog", source.SCOUTING, ["b1"], log=log)
+    s = _scraper(oa, blog)
+    steps = _drain(s, conn)
+    assert [r.result for r in steps if r.source == "samples"] == ["refused"]
+    assert log == ["blog:b1"] and rows.writes == [] and len(oa.fetched) == 1
+    assert s.outages.until["openalex"].timestamp() == until
+    assert loop_state.read_state(Q) is None or loop_state.read_state(Q)["cause"] is None
+
+
+@pytest.mark.parametrize("exc, kind", [
+    (Refused("x", "locked"), None),
+    (Refused("openalex", "daily_limit", T0), None),
+    (Refused("github", "unnamed"), retries.BLIP),          # a refusal nobody named is a blip
+])
+def test_a_named_refusal_is_the_quotas_and_any_other_is_the_items(exc, kind):
+    assert retries.kind_of(exc) == kind
