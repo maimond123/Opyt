@@ -1,0 +1,28 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.maimond123/opyt",
+  "title": "Opyt",
+  "description": "Pulls the full archives of the people you follow on X and Substack into a local library",
+  "repository": {
+    "url": "https://github.com/maimond123/Opyt",
+    "source": "github"
+  },
+  "websiteUrl": "https://useopyt.com",
+  "version": "0.1.0a18",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "opyt",
+      "version": "0.1.0a18",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://api.useopyt.com/mcp"
+    }
+  ]
+}

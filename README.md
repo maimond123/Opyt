@@ -8,6 +8,7 @@
 [![PyPI](https://img.shields.io/pypi/v/opyt?color=%2334D058&label=pypi)](https://pypi.org/project/opyt/)
 [![Python](https://img.shields.io/pypi/pyversions/opyt)](https://pypi.org/project/opyt/)
 [![Stars](https://img.shields.io/github/stars/maimond123/Opyt?style=flat)](https://github.com/maimond123/Opyt/stargazers)
+[![Glama](https://glama.ai/mcp/servers/maimond123/Opyt/badge)](https://glama.ai/mcp/servers/maimond123/Opyt)
 
 [**Website**](https://useopyt.com) · [**Docs**](https://useopyt.com/docs.html) · [**Use cases**](https://useopyt.com/use-cases.html) · [**Compare**](https://useopyt.com/compare.html)
 
@@ -20,6 +21,8 @@
 **Connect X, Substack, GitHub, blogs and arXiv/OpenAlex. Opyt reads your bookmarks, follows and subscriptions, pulls everything those people have published, and keeps pulling as they post, all searchable from your AI client.**
 
 Every bookmark, follow and subscription was you deciding whose thinking is worth your time. Opyt pulls the full public archive of those people from X, Substack, GitHub, their own blogs and arXiv, and turns it into one SQLite file your assistant can search, read and count over. There is no new app and no chat UI. Your client calls the tools; your client's model does the reasoning, on the subscription you already pay for.
+
+**Free, MIT, no account.** The local install runs on macOS (Windows and Linux are not supported yet) and works in Claude Code, Claude Desktop, Cursor, Windsurf, Codex and any other MCP client; claude.ai and ChatGPT reach the same library through [a connector](https://useopyt.com/connector.html).
 
 *If it is useful to you, star it. That is how other people find it.*
 
@@ -498,3 +501,5 @@ Built with ❤️ in New Jersey
 [**useopyt.com**](https://useopyt.com)
 
 </div>
+
+<!-- mcp-name: io.github.maimond123/opyt -->
