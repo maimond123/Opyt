@@ -8,7 +8,6 @@
 [![PyPI](https://img.shields.io/pypi/v/opyt?color=%2334D058&label=pypi)](https://pypi.org/project/opyt/)
 [![Python](https://img.shields.io/pypi/pyversions/opyt)](https://pypi.org/project/opyt/)
 [![Stars](https://img.shields.io/github/stars/maimond123/Opyt?style=flat)](https://github.com/maimond123/Opyt/stargazers)
-[![Glama](https://glama.ai/mcp/servers/maimond123/Opyt/badge)](https://glama.ai/mcp/servers/maimond123/Opyt)
 
 [**Website**](https://useopyt.com) · [**Docs**](https://useopyt.com/docs.html) · [**Use cases**](https://useopyt.com/use-cases.html) · [**Compare**](https://useopyt.com/compare.html)
 
